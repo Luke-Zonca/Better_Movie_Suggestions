@@ -1,0 +1,16 @@
+[server]
+address = "localhost"  # do not expose the app to the local network
+maxUploadSize = 20  # MB; a Letterboxd export is far smaller
+
+[client]
+toolbarMode = "minimal"  # hide the developer menu
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#c8402f"
+backgroundColor = "#14121a"
+secondaryBackgroundColor = "#221e2b"
+textColor = "#f4f0e8"

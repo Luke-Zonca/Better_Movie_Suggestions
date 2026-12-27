@@ -2,6 +2,7 @@
 
 Usage:
     python -m recommender.similarity
+    python -m recommender.similarity --dataset 32m
 """
 
 import argparse
@@ -14,20 +15,15 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-from recommender.load_data import DEFAULT_DB_PATH
+from recommender.datasets import DATASETS, SMALL, add_dataset_argument, require_file
 
-DEFAULT_MODEL_PATH = Path("models/item_item.npz")
-
-# Movies with fewer ratings are left out of the model: too little evidence.
-MIN_RATINGS = 20
-# The `k` in sim * n / (n + k). Higher means more shared raters are needed
-# before a similarity is trusted.
-SHRINKAGE = 100
 NUM_NEIGHBORS = 100
 
 # Similarities are computed for this many movies at a time, because the full
 # movie-by-movie table would not fit in memory for the 32M dataset.
 BLOCK_SIZE = 1_000
+# Ratings are read from the database this many at a time, for the same reason.
+READ_CHUNK_SIZE = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -62,6 +58,17 @@ class ItemModel:
         return cls(movie_ids, neighbors)
 
 
+def read_ratings(conn: sqlite3.Connection) -> pd.DataFrame:
+    """Read all ratings into a table of compact number types."""
+    chunks = pd.read_sql_query(
+        "SELECT user_id, movie_id, rating FROM ratings",
+        conn,
+        chunksize=READ_CHUNK_SIZE,
+        dtype={"user_id": "int32", "movie_id": "int32", "rating": "float32"},
+    )
+    return pd.concat(chunks, ignore_index=True)
+
+
 def load_centered_ratings(
     conn: sqlite3.Connection, min_ratings: int
 ) -> tuple[np.ndarray, sparse.csc_array, sparse.csc_array]:
@@ -71,7 +78,7 @@ def load_centered_ratings(
     critic counts for more than a 4 from someone who gives everything a 4.
     `rated` holds a 1 wherever a rating exists.
     """
-    ratings = pd.read_sql_query("SELECT user_id, movie_id, rating FROM ratings", conn)
+    ratings = read_ratings(conn)
     user_means = ratings.groupby("user_id")["rating"].transform("mean")
     ratings["centered"] = ratings["rating"] - user_means
 
@@ -83,17 +90,21 @@ def load_centered_ratings(
     cols, movie_ids = pd.factorize(ratings["movie_id"], sort=True)
     shape = (len(users), len(movie_ids))
     centered = sparse.csc_array((ratings["centered"], (rows, cols)), shape=shape)
-    rated = sparse.csc_array((np.ones(len(ratings)), (rows, cols)), shape=shape)
+    rated = sparse.csc_array((np.ones(len(ratings), dtype="float32"), (rows, cols)), shape=shape)
     return np.asarray(movie_ids), centered, rated
 
 
 def train(
     conn: sqlite3.Connection,
-    min_ratings: int = MIN_RATINGS,
-    shrinkage: float = SHRINKAGE,
+    min_ratings: int = SMALL.min_ratings,
+    shrinkage: float = SMALL.shrinkage,
     num_neighbors: int = NUM_NEIGHBORS,
 ) -> ItemModel:
-    """Compute shrunk cosine similarities and keep each movie's top neighbors."""
+    """Compute shrunk cosine similarities and keep each movie's top neighbors.
+
+    `shrinkage` is the k in sim * n / (n + k): the higher it is, the more shared
+    raters are needed before a similarity is trusted.
+    """
     movie_ids, centered, rated = load_centered_ratings(conn, min_ratings)
     num_movies = len(movie_ids)
 
@@ -129,17 +140,16 @@ def train(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the item-item model.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL_PATH)
-    args = parser.parse_args()
-    if not args.db.exists():
-        parser.error(f"{args.db} not found; run: python -m recommender.load_data")
+    add_dataset_argument(parser)
+    name = parser.parse_args().dataset
+    dataset = DATASETS[name]
+    require_file(parser, dataset.db_path, "load_data", name)
 
-    with closing(sqlite3.connect(args.db)) as conn:
-        model = train(conn)
-    model.save(args.model)
+    with closing(sqlite3.connect(dataset.db_path)) as conn:
+        model = train(conn, dataset.min_ratings, dataset.shrinkage)
+    model.save(dataset.item_model_path)
     print(
-        f"Saved {args.model}: {len(model.movie_ids):,} movies, "
+        f"Saved {dataset.item_model_path}: {len(model.movie_ids):,} movies, "
         f"{model.neighbors.nnz:,} neighbor links"
     )
 

@@ -14,16 +14,12 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
-from recommender.load_data import DEFAULT_DB_PATH
+from recommender.als import AlsModel
+from recommender.datasets import DATASETS, SMALL, add_dataset_argument, require_file
 from recommender.similarity import ItemModel
-
-# Both values suit ml-latest-small (610 users). Raise them for the 32M dataset.
-MIN_RATINGS = 20
-PRIOR_WEIGHT = 50
 
 # How much a disliked movie counts against its neighbors, compared to a like.
 # Full weight (1.0) made results worse in cross-validation on the training users:
@@ -32,6 +28,11 @@ DISLIKE_WEIGHT = 0.25
 # Extra credit for each liked movie a candidate is connected to beyond the first.
 # 0.25 means a candidate linked to three liked movies scores 50% higher.
 CONNECTION_BONUS = 0.25
+# The bonus stops growing after this many connections. The quiz never gets this
+# far, but an uploaded profile can hold hundreds of likes.
+MAX_CONNECTIONS = 3
+# How much more a rating counts when it is in the genre the user picked.
+GENRE_WEIGHT = 2.0
 # With fewer personalised candidates than this, use the baseline instead.
 MIN_CANDIDATES = 5
 
@@ -46,30 +47,25 @@ MIN_CANDIDATES = 5
 # genres still counts each of its ratings only once.
 POPULAR_MOVIES_SQL = """
 WITH overall AS (
-    SELECT AVG(rating) AS mean_rating FROM ratings
-),
-stats AS (
-    SELECT movie_id,
-           COUNT(*)    AS num_ratings,
-           AVG(rating) AS avg_rating,
-           SUM(rating) AS sum_ratings
-    FROM ratings
-    GROUP BY movie_id
-    HAVING COUNT(*) >= :min_ratings
+    SELECT SUM(num_ratings * avg_rating) / SUM(num_ratings) AS mean_rating
+    FROM movie_stats
 )
 SELECT m.movie_id, m.title, m.year, s.num_ratings, s.avg_rating,
-       (s.sum_ratings + :prior_weight * o.mean_rating)
+       (s.num_ratings * s.avg_rating + :prior_weight * o.mean_rating)
            / (s.num_ratings + :prior_weight) AS score
-FROM stats s
+FROM movie_stats s
 JOIN movies m ON m.movie_id = s.movie_id
 CROSS JOIN overall o
-WHERE :genre IS NULL
-   OR EXISTS (
-       SELECT 1
-       FROM movie_genres mg
-       JOIN genres g ON g.genre_id = mg.genre_id
-       WHERE mg.movie_id = m.movie_id AND g.name = :genre
-   )
+WHERE s.num_ratings >= :min_ratings
+  AND (
+      :genre IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM movie_genres mg
+          JOIN genres g ON g.genre_id = mg.genre_id
+          WHERE mg.movie_id = m.movie_id AND g.name = :genre
+      )
+  )
 ORDER BY score DESC, s.num_ratings DESC, m.movie_id
 """
 
@@ -94,8 +90,8 @@ def popular_movies(
     genre: str | None = None,
     limit: int | None = 10,
     exclude: Collection[int] = (),
-    min_ratings: int = MIN_RATINGS,
-    prior_weight: float = PRIOR_WEIGHT,
+    min_ratings: int = SMALL.min_ratings,
+    prior_weight: float = SMALL.prior_weight,
 ) -> list[PopularMovie]:
     """Return the top movies, best first. `genre=None` means "anything".
 
@@ -132,11 +128,16 @@ class Recommender:
         model: ItemModel,
         dislike_weight: float = DISLIKE_WEIGHT,
         connection_bonus: float = CONNECTION_BONUS,
-        min_ratings: int = MIN_RATINGS,
+        max_connections: int = MAX_CONNECTIONS,
+        genre_weight: float = GENRE_WEIGHT,
+        min_ratings: int = SMALL.min_ratings,
+        prior_weight: float = SMALL.prior_weight,
     ) -> None:
         self.model = model
         self.dislike_weight = dislike_weight
         self.connection_bonus = connection_bonus
+        self.max_connections = max_connections
+        self.genre_weight = genre_weight
         self.genres = list_genres(conn)
         self._position = {int(id_): i for i, id_ in enumerate(model.movie_ids)}
 
@@ -144,7 +145,9 @@ class Recommender:
         self._popular = {
             genre: [
                 movie.movie_id
-                for movie in popular_movies(conn, genre, limit=None, min_ratings=min_ratings)
+                for movie in popular_movies(
+                    conn, genre, None, min_ratings=min_ratings, prior_weight=prior_weight
+                )
             ]
             for genre in [None, *self.genres]
         }
@@ -190,18 +193,11 @@ class Recommender:
         liked = self.positions([id_ for id_, is_liked in profile.items() if is_liked])
         disliked = self.positions([id_ for id_, is_liked in profile.items() if not is_liked])
 
-        # One row per liked movie, one column per candidate.
-        from_liked = self.model.neighbors[liked].toarray()
-        from_disliked = self.model.neighbors[disliked].toarray()
-        connections = (from_liked > 0).sum(axis=0)
-        bonus = 1 + self.connection_bonus * np.maximum(connections - 1, 0)
-        scores = (
-            from_liked.sum(axis=0) * bonus
-            - self.dislike_weight * from_disliked.sum(axis=0)
-        )
+        if not liked:
+            return self._fallback(genre, limit, skip)
 
-        # A candidate must be linked to a liked movie and score above zero.
-        candidates = np.flatnonzero(allowed & (connections > 0) & (scores > 0))
+        scores, from_liked = self._score(liked, disliked, genre)
+        candidates = np.flatnonzero(allowed & (scores > 0))
         if len(candidates) < MIN_CANDIDATES:
             return self._fallback(genre, limit, skip)
 
@@ -213,6 +209,30 @@ class Recommender:
             )
             for column in best
         ]
+
+    def _score(
+        self, liked: list[int], disliked: list[int], genre: str | None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return (each movie's score, how much each liked movie contributed to it).
+
+        A score of zero or less means "not a candidate".
+        """
+        importance = np.where(self.in_genre(genre), self.genre_weight, 1.0)
+
+        # One row per liked movie, one column per candidate.
+        from_liked = self.model.neighbors[liked].toarray() * importance[liked, None]
+        from_disliked = (
+            self.model.neighbors[disliked].toarray() * importance[disliked, None]
+        )
+        connections = (from_liked > 0).sum(axis=0)
+        extra = np.clip(connections, 1, self.max_connections) - 1
+        bonus = 1 + self.connection_bonus * extra
+        scores = (
+            from_liked.sum(axis=0) * bonus
+            - self.dislike_weight * from_disliked.sum(axis=0)
+        )
+        scores[connections == 0] = 0
+        return scores, from_liked
 
     def _reasons(self, liked: list[int], similarities: np.ndarray) -> tuple[int, ...]:
         """Return the (at most two) liked movies most similar to a candidate."""
@@ -228,22 +248,45 @@ class Recommender:
         return [Recommendation(id_) for id_, _ in zip(ranked, range(limit))]
 
 
+class AlsRecommender(Recommender):
+    """The same rules and fallback, but scored by matrix factorization."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, model: ItemModel, als: AlsModel, **options
+    ) -> None:
+        super().__init__(conn, model, **options)
+        if not np.array_equal(als.movie_ids, model.movie_ids):
+            raise ValueError("the two models were trained on different movies")
+        self.als = als
+
+    def _score(
+        self, liked: list[int], disliked: list[int], genre: str | None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        from_liked = self.als.contributions(liked, disliked)
+        return from_liked.sum(axis=0), from_liked
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Show the most popular movies.")
     parser.add_argument("--genre", help='for example "Comedy"; omit for anything')
     parser.add_argument("--limit", type=int, default=10)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
+    add_dataset_argument(parser)
     args = parser.parse_args()
+    dataset = DATASETS[args.dataset]
+    # Without this check, sqlite3.connect would silently create an empty database.
+    require_file(parser, dataset.db_path, "load_data", args.dataset)
 
-    # sqlite3.connect would silently create an empty database.
-    if not args.db.exists():
-        parser.error(f"{args.db} not found; run: python -m recommender.load_data")
-
-    with closing(sqlite3.connect(args.db)) as conn:
+    with closing(sqlite3.connect(dataset.db_path)) as conn:
         genres = list_genres(conn)
         if args.genre is not None and args.genre not in genres:
             parser.error(f"unknown genre; choose from: {', '.join(genres)}")
-        movies = popular_movies(conn, args.genre, args.limit)
+        movies = popular_movies(
+            conn,
+            args.genre,
+            args.limit,
+            min_ratings=dataset.min_ratings,
+            prior_weight=dataset.prior_weight,
+        )
 
     print("score  avg   ratings  movie")
     for movie in movies:

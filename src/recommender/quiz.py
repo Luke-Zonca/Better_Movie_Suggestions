@@ -1,23 +1,34 @@
 """The quiz: ask about a few movies, then recommend one.
 
 `QuizSession` holds all the logic and does no input or output, so the command
-line below and the Streamlit app (phase 4) can share it.
+line below and the Streamlit app (app.py) can share it.
 
 Usage:
     python -m recommender.quiz
+    python -m recommender.quiz --letterboxd ~/Downloads/letterboxd-export.zip
 """
 
 import argparse
 import sqlite3
 from collections.abc import Collection
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from recommender.load_data import DEFAULT_DB_PATH
-from recommender.recommend import Recommendation, Recommender
-from recommender.similarity import DEFAULT_MODEL_PATH, ItemModel
+from recommender.als import AlsModel
+from recommender.datasets import DATASETS, Dataset, add_dataset_argument, require_file
+from recommender.letterboxd import (
+    ExportError,
+    TasteProfile,
+    TitleMatcher,
+    build_profile,
+    display_title,
+    read_export,
+)
+from recommender.recommend import AlsRecommender, Recommendation, Recommender
+from recommender.similarity import ItemModel
 
 ANSWERS_NEEDED = 3
 MAX_QUESTIONS = 10
@@ -40,11 +51,7 @@ class QuestionPicker:
         # have guessed the answer. So its value is
         #   (share of users who rated it) * (variance of its ratings).
         # The share's denominator is the same for every movie, so it is left out.
-        rows = conn.execute(
-            "SELECT movie_id, COUNT(*), "
-            "       AVG(rating * rating) - AVG(rating) * AVG(rating) "
-            "FROM ratings GROUP BY movie_id"
-        )
+        rows = conn.execute("SELECT movie_id, num_ratings, variance FROM movie_stats")
         for movie_id, num_ratings, variance in rows:
             for position in recommender.positions([movie_id]):
                 self._value[position] = num_ratings * variance
@@ -84,7 +91,11 @@ class QuestionPicker:
 
 
 class QuizSession:
-    """One user's session. Call next_question/answer until done, then recommend."""
+    """One user's session. Call next_question/answer until done, then recommend.
+
+    A `taste` profile from a Letterboxd export counts as answers already given, so
+    the quiz gets shorter, or is skipped once there are enough of them.
+    """
 
     def __init__(
         self,
@@ -92,12 +103,19 @@ class QuizSession:
         picker: QuestionPicker,
         genre: str | None = None,
         rng: np.random.Generator | None = None,
+        taste: TasteProfile | None = None,
     ) -> None:
         self.recommender = recommender
         self.picker = picker
         self.genre = genre
         self.rng = rng if rng is not None else np.random.default_rng()
-        self.profile: dict[int, bool] = {}  # movie id -> liked?
+        # Movies the model does not know are dropped: they cannot affect the result,
+        # so they should not count towards the answers needed.
+        known = {int(movie_id) for movie_id in recommender.model.movie_ids}
+        self.profile: dict[int, bool] = {  # movie id -> liked?
+            id_: liked for id_, liked in (taste.liked if taste else {}).items() if id_ in known
+        }
+        self.watched = taste.watched if taste else frozenset()
         self.shown: set[int] = set()  # questions and recommendations
         self.num_questions = 0
 
@@ -110,7 +128,8 @@ class QuizSession:
         """Return the next movie to ask about, or None when the quiz is over."""
         if self.quiz_finished:
             return None
-        movie_id = self.picker.pick(self.rng, self.genre, asked=self.shown)
+        asked = self.shown | set(self.profile)
+        movie_id = self.picker.pick(self.rng, self.genre, asked=asked)
         if movie_id is not None:
             self.shown.add(movie_id)
             self.num_questions += 1
@@ -125,19 +144,49 @@ class QuizSession:
 
     def recommend(self) -> Recommendation | None:
         """Return one movie not shown before, or None if the genre has run out."""
-        picks = self.recommender.recommend(self.profile, self.genre, exclude=self.shown)
+        picks = self.recommender.recommend(
+            self.profile, self.genre, exclude=self.shown | self.watched
+        )
         if not picks:
             return None
         self.shown.add(picks[0].movie_id)
         return picks[0]
 
 
-def load_titles(conn: sqlite3.Connection) -> dict[int, str]:
-    """Return "Title (year)" for every movie."""
-    return {
-        movie_id: f"{title} ({year})" if year else title
-        for movie_id, title, year in conn.execute("SELECT movie_id, title, year FROM movies")
-    }
+@dataclass(frozen=True)
+class Engine:
+    """Everything needed to run sessions, loaded once and shared by all of them."""
+
+    recommender: Recommender
+    picker: QuestionPicker
+    matcher: TitleMatcher
+    titles: dict[int, str]  # "The Matrix (1999)"
+    imdb_ids: dict[int, str]
+
+    def start(
+        self, genre: str | None = None, taste: TasteProfile | None = None
+    ) -> QuizSession:
+        return QuizSession(self.recommender, self.picker, genre, taste=taste)
+
+
+def load_engine(dataset: Dataset) -> Engine:
+    """Load a trained model and everything else a session needs from the database."""
+    model = ItemModel.load(dataset.item_model_path)
+    options = {"min_ratings": dataset.min_ratings, "prior_weight": dataset.prior_weight}
+    with closing(sqlite3.connect(dataset.db_path)) as conn:
+        if dataset.use_als:
+            als = AlsModel.load(dataset.als_model_path)
+            recommender = AlsRecommender(conn, model, als, **options)
+        else:
+            recommender = Recommender(conn, model, **options)
+        rows = conn.execute("SELECT movie_id, title, year, imdb_id FROM movies").fetchall()
+        return Engine(
+            recommender=recommender,
+            picker=QuestionPicker(conn, recommender),
+            matcher=TitleMatcher(conn),
+            titles={movie_id: display_title(title, year) for movie_id, title, year, _ in rows},
+            imdb_ids={movie_id: imdb_id for movie_id, _, _, imdb_id in rows if imdb_id},
+        )
 
 
 def ask(prompt: str, choices: dict[str, bool | None]) -> bool | None:
@@ -168,7 +217,8 @@ def ask_genre(genres: list[str]) -> str | None:
 
 def play(session: QuizSession, titles: dict[int, str]) -> None:
     """Run one session on the command line."""
-    print("\nHave you seen these? y = liked, n = didn't like, s = haven't seen\n")
+    if not session.quiz_finished:
+        print("\nHave you seen these? y = liked, n = didn't like, s = haven't seen\n")
     while (movie_id := session.next_question()) is not None:
         liked = ask(f"  {titles[movie_id]} [y/n/s]: ", {"y": True, "n": False, "s": None})
         session.answer(movie_id, liked)
@@ -189,24 +239,41 @@ def play(session: QuizSession, titles: dict[int, str]) -> None:
     print("\nThat is every movie I can suggest in this genre.")
 
 
+def describe_match(taste: TasteProfile) -> str:
+    """Summarize how much of an export was recognized, listing what was not."""
+    matched = taste.num_films - len(taste.unmatched)
+    lines = [f"Matched {matched} of {taste.num_films} films ({taste.match_rate:.0%})."]
+    if taste.unmatched:
+        lines.append("Not found, often because they are newer than the dataset:")
+        lines += [f"  {film}" for film in taste.unmatched]
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Answer a few questions, get a movie.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL_PATH)
+    add_dataset_argument(parser)
+    parser.add_argument("--letterboxd", type=Path, help="your export: the zip or its folder")
     args = parser.parse_args()
-    if not args.db.exists():
-        parser.error(f"{args.db} not found; run: python -m recommender.load_data")
-    if not args.model.exists():
-        parser.error(f"{args.model} not found; run: python -m recommender.similarity")
+    dataset = DATASETS[args.dataset]
+    require_file(parser, dataset.db_path, "load_data", args.dataset)
+    require_file(parser, dataset.item_model_path, "similarity", args.dataset)
+    if dataset.use_als:
+        require_file(parser, dataset.als_model_path, "als", args.dataset)
 
-    with closing(sqlite3.connect(args.db)) as conn:
-        recommender = Recommender(conn, ItemModel.load(args.model))
-        picker = QuestionPicker(conn, recommender)
-        titles = load_titles(conn)
+    export = None
+    if args.letterboxd:
+        try:
+            export = read_export(args.letterboxd.expanduser())
+        except (ExportError, OSError) as error:
+            parser.error(str(error))
 
+    engine = load_engine(dataset)
+    taste = build_profile(export, engine.matcher) if export else None
+    if taste:
+        print(describe_match(taste) + "\n")
     try:
-        genre = ask_genre(recommender.genres)
-        play(QuizSession(recommender, picker, genre), titles)
+        genre = ask_genre(engine.recommender.genres)
+        play(engine.start(genre, taste), engine.titles)
     except (EOFError, KeyboardInterrupt):
         print("\nBye!")
 

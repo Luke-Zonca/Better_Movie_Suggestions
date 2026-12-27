@@ -2,9 +2,12 @@
 
 For each test user we reveal a few of their ratings, chosen the way the quiz
 chooses questions, and check whether the other movies they liked get recommended.
+With --upload we reveal half of their ratings instead, like a Letterboxd export.
 
 Usage:
     python -m recommender.evaluate
+    python -m recommender.evaluate --upload
+    python -m recommender.evaluate --dataset 32m
 """
 
 import argparse
@@ -17,12 +20,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from recommender.load_data import DEFAULT_DB_PATH
+from recommender.als import train_als
+from recommender.datasets import DATASETS, SMALL, add_dataset_argument, require_file
+from recommender.letterboxd import liked_movies
+from recommender.load_data import refresh_stats
 from recommender.quiz import ANSWERS_NEEDED, QuestionPicker
-from recommender.recommend import Recommender
+from recommender.recommend import AlsRecommender, Recommender
 from recommender.similarity import train
 
-TEST_SHARE = 0.2
 SPLIT_SEED = 0
 # The quiz has some randomness, so each user takes it several times.
 TRIALS_PER_USER = 5
@@ -45,12 +50,13 @@ class Case:
     targets: frozenset[int]
 
 
-def split_users(conn: sqlite3.Connection) -> tuple[list[int], list[int]]:
+def split_users(
+    conn: sqlite3.Connection, num_test: int = SMALL.num_test_users
+) -> tuple[list[int], list[int]]:
     """Return (training users, test users)."""
     rows = conn.execute("SELECT DISTINCT user_id FROM ratings ORDER BY user_id")
     users = np.array([user_id for (user_id,) in rows])
     np.random.default_rng(SPLIT_SEED).shuffle(users)
-    num_test = round(len(users) * TEST_SHARE)
     return users[num_test:].tolist(), users[:num_test].tolist()
 
 
@@ -64,7 +70,63 @@ def copy_without_users(conn: sqlite3.Connection, user_ids: list[int]) -> sqlite3
     conn.backup(copy)
     with copy:
         copy.executemany("DELETE FROM ratings WHERE user_id = ?", [(id_,) for id_ in user_ids])
+        refresh_stats(copy)
     return copy
+
+
+def load_user(conn: sqlite3.Connection, user_id: int) -> dict[int, float]:
+    """Return one user's ratings as {movie id: stars}."""
+    return dict(
+        conn.execute(
+            "SELECT movie_id, rating FROM ratings WHERE user_id = ? ORDER BY movie_id",
+            (user_id,),
+        )
+    )
+
+
+def load_genre(conn: sqlite3.Connection, genre: str | None) -> set[int] | None:
+    """Return the ids of all movies in a genre, or None for "anything"."""
+    if genre is None:
+        return None
+    rows = conn.execute(
+        "SELECT mg.movie_id FROM movie_genres mg "
+        "JOIN genres g ON g.genre_id = mg.genre_id WHERE g.name = ?",
+        (genre,),
+    )
+    return {movie_id for (movie_id,) in rows}
+
+
+def make_upload_cases(
+    conn: sqlite3.Connection,
+    user_ids: list[int],
+    genre: str | None = None,
+    trials: int = TRIALS_PER_USER,
+) -> list[Case]:
+    """Simulate uploads: reveal a random half of each user's ratings.
+
+    The upload covers every genre, but only likes in the chosen genre are targets.
+    """
+    rng = np.random.default_rng(SPLIT_SEED)
+    in_genre = load_genre(conn, genre)
+
+    cases = []
+    for user_id in user_ids:
+        ratings = load_user(conn, user_id)
+        liked = liked_movies(ratings)
+        for _ in range(trials):
+            shuffled = rng.permutation(list(ratings)).tolist()
+            half = len(shuffled) // 2
+            uploaded, hidden = shuffled[:half], shuffled[half:]
+            # Judged on the uploaded half alone, just as a real export would be.
+            answers = liked_movies({id_: ratings[id_] for id_ in uploaded})
+            targets = frozenset(
+                id_
+                for id_ in hidden
+                if liked[id_] and (in_genre is None or id_ in in_genre)
+            )
+            if targets:
+                cases.append(Case(user_id, tuple(answers.items()), targets))
+    return cases
 
 
 def make_cases(
@@ -80,26 +142,13 @@ def make_cases(
     seen the others. "Liked" means at or above the user's own average rating.
     """
     rng = np.random.default_rng(SPLIT_SEED)
-    movies_in_genre = None
-    if genre is not None:
-        movies_in_genre = {
-            movie_id
-            for (movie_id,) in conn.execute(
-                "SELECT mg.movie_id FROM movie_genres mg "
-                "JOIN genres g ON g.genre_id = mg.genre_id WHERE g.name = ?",
-                (genre,),
-            )
-        }
+    in_genre = load_genre(conn, genre)
 
     cases = []
     for user_id in user_ids:
-        ratings = dict(
-            conn.execute("SELECT movie_id, rating FROM ratings WHERE user_id = ?", (user_id,))
-        )
-        average = sum(ratings.values()) / len(ratings)
-        liked = {id_: rating >= average for id_, rating in ratings.items()}
-        if movies_in_genre is not None:
-            liked = {id_: value for id_, value in liked.items() if id_ in movies_in_genre}
+        liked = liked_movies(load_user(conn, user_id))
+        if in_genre is not None:
+            liked = {id_: value for id_, value in liked.items() if id_ in in_genre}
 
         for _ in range(trials):
             asked: list[int] = []
@@ -123,14 +172,17 @@ def ndcg(ranking: list[int], targets: frozenset[int]) -> float:
 
 
 def evaluate(
-    ranker: Ranker, cases: list[Case], num_answers: int = ANSWERS_NEEDED
+    ranker: Ranker, cases: list[Case], num_answers: int | None = ANSWERS_NEEDED
 ) -> tuple[pd.DataFrame, set[int]]:
-    """Return (each user's average metrics, every movie recommended to anyone)."""
+    """Return (each user's average metrics, every movie recommended to anyone).
+
+    `num_answers=None` reveals all of each case's answers.
+    """
     rows = []
     recommended: set[int] = set()
     for case in cases:
         profile = dict(case.answers[:num_answers])
-        # Skip all five possible questions even when fewer are revealed, so every
+        # Skip all the possible questions even when fewer are revealed, so every
         # number of answers is judged on exactly the same task.
         ranking = ranker(profile, {id_ for id_, _ in case.answers})[:TOP_N]
         recommended.update(ranking)
@@ -143,18 +195,24 @@ def evaluate(
     return results.groupby("user_id").mean(), recommended
 
 
-def make_rankers(recommender: Recommender, genre: str | None = None) -> dict[str, Ranker]:
-    """Return the models to compare. An empty profile gives the baseline."""
+def make_baseline(recommender: Recommender, genre: str | None = None) -> Ranker:
+    """Rank by popularity, which is what an empty profile gives."""
 
-    def baseline(profile: dict[int, bool], skip: set[int]) -> list[int]:
+    def rank(profile: dict[int, bool], skip: set[int]) -> list[int]:
         picks = recommender.recommend({}, genre, TOP_N, exclude=skip | set(profile))
         return [pick.movie_id for pick in picks]
 
-    def item_item(profile: dict[int, bool], skip: set[int]) -> list[int]:
+    return rank
+
+
+def make_ranker(recommender: Recommender, genre: str | None = None) -> Ranker:
+    """Rank by the recommender's own scores."""
+
+    def rank(profile: dict[int, bool], skip: set[int]) -> list[int]:
         picks = recommender.recommend(profile, genre, TOP_N, exclude=skip)
         return [pick.movie_id for pick in picks]
 
-    return {"Popularity baseline": baseline, "Item-item": item_item}
+    return rank
 
 
 def margin_of_error(per_user: pd.Series) -> float:
@@ -169,7 +227,7 @@ def plot_hit_rates(hit_rates: dict[str, list[float]], path: Path) -> None:
     matplotlib.use("Agg")  # draw to a file; no window needed
     import matplotlib.pyplot as plt
 
-    colors = {"Item-item": "#257de0", "Popularity baseline": "#f47230"}
+    colors = {"Item-item": "#257de0", "Popularity baseline": "#f47230", "ALS": "#00b894"}
     fig, ax = plt.subplots(figsize=(7, 4.2), dpi=160)
     counts = range(1, MAX_ANSWERS + 1)
     for name, rates in hit_rates.items():
@@ -184,7 +242,9 @@ def plot_hit_rates(hit_rates: dict[str, list[float]], path: Path) -> None:
     ax.set_xlabel("Answers given", color="#666666")
     ax.set_ylabel("Hit@10", color="#666666")
     ax.set_xticks(counts)
-    ax.set_ylim(0, 1)
+    # Zoom in to the nearest 10%, because the gaps between the lines are the point.
+    every_rate = np.array(list(hit_rates.values()))
+    ax.set_ylim(np.floor(every_rate.min() * 10) / 10, np.ceil(every_rate.max() * 10) / 10)
     ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1))
     ax.grid(axis="y", color="#e6e6e6", linewidth=0.8)
     ax.set_axisbelow(True)
@@ -199,30 +259,47 @@ def plot_hit_rates(hit_rates: dict[str, list[float]], path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compare the models on held-out users.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
+    add_dataset_argument(parser)
     parser.add_argument("--genre", help="evaluate within one genre; omit for anything")
+    parser.add_argument(
+        "--upload", action="store_true", help="simulate a Letterboxd upload instead of the quiz"
+    )
     parser.add_argument("--plot", type=Path, help=f"save the chart, e.g. {DEFAULT_PLOT_PATH}")
     args = parser.parse_args()
-    if not args.db.exists():
-        parser.error(f"{args.db} not found; run: python -m recommender.load_data")
+    dataset = DATASETS[args.dataset]
+    require_file(parser, dataset.db_path, "load_data", args.dataset)
+    if args.upload and args.plot:
+        parser.error("--plot shows quiz answers, so it does not work with --upload")
 
-    with closing(sqlite3.connect(args.db)) as conn:
-        _, test_users = split_users(conn)
+    with closing(sqlite3.connect(dataset.db_path)) as conn:
+        _, test_users = split_users(conn, dataset.num_test_users)
         with closing(copy_without_users(conn, test_users)) as train_conn:
-            model = train(train_conn)
-            recommender = Recommender(train_conn, model)
+            model = train(train_conn, dataset.min_ratings, dataset.shrinkage)
+            als = train_als(train_conn, dataset.min_ratings, dataset.als_regularization)
+            options = {"min_ratings": dataset.min_ratings, "prior_weight": dataset.prior_weight}
+            recommender = Recommender(train_conn, model, **options)
+            als_recommender = AlsRecommender(train_conn, model, als, **options)
             picker = QuestionPicker(train_conn, recommender)
         if args.genre is not None and args.genre not in recommender.genres:
             parser.error(f"unknown genre; choose from: {', '.join(recommender.genres)}")
-        cases = make_cases(conn, test_users, picker, args.genre)
+        if args.upload:
+            cases = make_upload_cases(conn, test_users, args.genre)
+        else:
+            cases = make_cases(conn, test_users, picker, args.genre)
     if not cases:
         parser.error("no test user has rated enough movies in this genre")
 
-    rankers = make_rankers(recommender, args.genre)
-    results = {name: evaluate(ranker, cases) for name, ranker in rankers.items()}
+    rankers = {
+        "Popularity baseline": make_baseline(recommender, args.genre),
+        "Item-item": make_ranker(recommender, args.genre),
+        "ALS": make_ranker(als_recommender, args.genre),
+    }
+    num_answers = None if args.upload else ANSWERS_NEEDED
+    results = {name: evaluate(ranker, cases, num_answers) for name, ranker in rankers.items()}
 
     num_users = len({case.user_id for case in cases})
-    print(f"{num_users} test users, {len(cases)} simulated quizzes, {ANSWERS_NEEDED} answers each\n")
+    revealed = "half of all ratings" if args.upload else f"{ANSWERS_NEEDED} answers"
+    print(f"{num_users} test users, {len(cases)} simulations, {revealed} revealed\n")
     print("| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |")
     print("|---|---|---|---|---|")
     for name, (per_user, recommended) in results.items():
@@ -230,11 +307,15 @@ def main() -> None:
         coverage = len(recommended) / recommender.in_genre(args.genre).sum()
         print(f"| {name} | {averages} | {coverage:.1%} |")
 
-    print("\nItem-item minus baseline (95% confidence):")
-    difference = results["Item-item"][0] - results["Popularity baseline"][0]
-    for metric in METRICS:
-        error = margin_of_error(difference[metric])
-        print(f"  {metric:<8}{difference[metric].mean():+.3f} ± {error:.3f}")
+    for better, worse in [("Item-item", "Popularity baseline"), ("ALS", "Item-item")]:
+        print(f"\n{better} minus {worse} (95% confidence):")
+        difference = results[better][0] - results[worse][0]
+        for metric in METRICS:
+            error = margin_of_error(difference[metric])
+            print(f"  {metric:<8}{difference[metric].mean():+.3f} ± {error:.3f}")
+
+    if args.upload:
+        return  # an upload has no "number of answers" to vary
 
     hit_rates = {
         name: [

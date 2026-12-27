@@ -4,6 +4,7 @@ models/
 *.db
 
 # Python
+*.nosync/
 venv/
 .venv/
 __pycache__/
