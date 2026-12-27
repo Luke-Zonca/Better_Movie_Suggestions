@@ -9,6 +9,7 @@ from recommender.evaluate import (
     copy_without_users,
     evaluate,
     make_cases,
+    make_upload_cases,
     ndcg,
     split_users,
 )
@@ -21,9 +22,9 @@ def taste_conn(taste_db):
 
 
 def test_split_is_by_user_and_repeatable(taste_conn):
-    train_users, test_users = split_users(taste_conn)
+    train_users, test_users = split_users(taste_conn, 2)
     assert sorted(train_users + test_users) == list(range(1, 9))
-    assert split_users(taste_conn) == (train_users, test_users)
+    assert split_users(taste_conn, 2) == (train_users, test_users)
 
 
 def test_copy_removes_test_users_and_leaves_the_original(taste_conn):
@@ -38,6 +39,21 @@ def test_targets_never_include_revealed_movies(taste_conn, picker):
     assert len(cases) == 4
     for case in cases:
         assert not case.targets & {movie_id for movie_id, _ in case.answers}
+
+
+def test_upload_reveals_half_and_hides_the_rest(taste_conn):
+    cases = make_upload_cases(taste_conn, [1, 5], trials=2)
+    assert len(cases) == 4
+    for case in cases:
+        uploaded = {movie_id for movie_id, _ in case.answers}
+        assert len(uploaded) == 8
+        assert not case.targets & uploaded
+
+
+def test_upload_targets_stay_in_the_chosen_genre(taste_conn):
+    (case,) = make_upload_cases(taste_conn, [1], genre="Action", trials=1)
+    assert all(movie_id <= 8 for movie_id in case.targets)
+    assert any(movie_id >= 11 for movie_id, _ in case.answers)
 
 
 def test_ndcg():

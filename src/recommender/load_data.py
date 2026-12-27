@@ -2,7 +2,7 @@
 
 Usage:
     python -m recommender.load_data
-    python -m recommender.load_data --data-dir data/ml-32m --db data/movies-32m.db
+    python -m recommender.load_data --dataset 32m
 """
 
 import argparse
@@ -13,8 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-DEFAULT_DATA_DIR = Path("data/ml-latest-small")
-DEFAULT_DB_PATH = Path("data/movies.db")
+from recommender.datasets import DATASETS, add_dataset_argument
 
 # Ratings are read in pieces so the 32M-row file never has to fit in memory.
 RATINGS_CHUNK_SIZE = 500_000
@@ -48,6 +47,21 @@ CREATE TABLE ratings (
     rating   REAL NOT NULL,          -- 0.5 to 5.0
     PRIMARY KEY (user_id, movie_id)
 );
+-- Computed from ratings, so that nothing has to scan millions of rows at runtime.
+CREATE TABLE movie_stats (
+    movie_id    INTEGER PRIMARY KEY REFERENCES movies(movie_id),
+    num_ratings INTEGER NOT NULL,
+    avg_rating  REAL NOT NULL,
+    variance    REAL NOT NULL
+);
+"""
+
+FILL_STATS = """
+INSERT INTO movie_stats (movie_id, num_ratings, avg_rating, variance)
+SELECT movie_id, COUNT(*), AVG(rating),
+       AVG(rating * rating) - AVG(rating) * AVG(rating)
+FROM ratings
+GROUP BY movie_id
 """
 
 CREATE_INDEX = "CREATE INDEX idx_ratings_movie ON ratings(movie_id)"
@@ -116,6 +130,12 @@ def load_ratings(conn: sqlite3.Connection, data_dir: Path) -> None:
         conn.executemany("INSERT INTO ratings VALUES (?, ?, ?)", rows)
 
 
+def refresh_stats(conn: sqlite3.Connection) -> None:
+    """Recompute movie_stats. Needed whenever the ratings change."""
+    conn.execute("DELETE FROM movie_stats")
+    conn.execute(FILL_STATS)
+
+
 def build_database(data_dir: Path, db_path: Path) -> None:
     """Build the database from scratch, replacing any existing one.
 
@@ -134,6 +154,7 @@ def build_database(data_dir: Path, db_path: Path) -> None:
             with conn:  # one transaction: commit at the end, roll back on error
                 load_movies(conn, data_dir)
                 load_ratings(conn, data_dir)
+                refresh_stats(conn)
                 # Indexing once at the end is faster than updating it per insert.
                 conn.execute(CREATE_INDEX)
         temp_path.replace(db_path)
@@ -153,16 +174,15 @@ def count_rows(db_path: Path) -> dict[str, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Load MovieLens CSVs into SQLite.")
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
-    args = parser.parse_args()
+    add_dataset_argument(parser)
+    dataset = DATASETS[parser.parse_args().dataset]
 
-    if not (args.data_dir / "ratings.csv").exists():
-        parser.error(f"no MovieLens CSVs in {args.data_dir} (see README.md, Setup)")
+    if not (dataset.csv_dir / "ratings.csv").exists():
+        parser.error(f"no MovieLens CSVs in {dataset.csv_dir} (see README.md, Setup)")
 
-    build_database(args.data_dir, args.db)
-    print(f"Built {args.db}")
-    for table, count in count_rows(args.db).items():
+    build_database(dataset.csv_dir, dataset.db_path)
+    print(f"Built {dataset.db_path}")
+    for table, count in count_rows(dataset.db_path).items():
         print(f"  {table:<13}{count:>12,}")
 
 

@@ -39,6 +39,12 @@ def test_no_genres_listed_is_not_a_genre(conn):
     assert names == ["Action", "Animation", "Comedy", "Sci-Fi"]
 
 
+def test_stats_match_hand_calculation(conn):
+    # Toy Story was rated 5, 5 and 4: mean 14/3, variance 2/9.
+    row = conn.execute("SELECT * FROM movie_stats WHERE movie_id = 1").fetchone()
+    assert row == pytest.approx((1, 3, 14 / 3, 2 / 9))
+
+
 def test_rebuilding_replaces_instead_of_duplicating(data_dir, db_path):
     before = count_rows(db_path)
     build_database(data_dir, db_path)
