@@ -1,101 +1,163 @@
-# Movie Recommender
+# One Movie
 
-Recommends one movie at a time, based on what people with similar taste also liked.
+Too much to watch, no idea what to pick? Rate 3 movies you have seen and get **one**
+recommendation, with the reason why.
 
-**Status:** phase 2 of 5. The quiz and personalised recommendations work on the
-command line. Letterboxd uploads and a web app come next.
+It learns from 32 million ratings: people who liked the same movies as you also liked
+this one.
+
+| Answer a few questions | Get one movie, and why |
+|---|---|
+| ![A quiz question](docs/screenshots/2-quiz.jpg) | ![A recommendation](docs/screenshots/3-pick.jpg) |
+
+- Pick a genre, or anything.
+- Already seen the recommendation? Say whether you liked it, and the next one improves.
+- On Letterboxd? Upload your export and skip the questions. It is never saved.
+
+## Results
+
+Tested on 2,000 people the models had never seen. Each one gives 3 answers, and we
+check whether other movies they liked get recommended.
+
+| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
+|---|---|---|---|---|
+| Popularity baseline | 0.397 | 0.778 | 0.304 | 0.1% |
+| Item-item | 0.492 | 0.841 | 0.373 | 8.4% |
+| **ALS (used in the app)** | **0.501** | **0.865** | **0.388** | 5.6% |
+
+With a random half of their ratings revealed instead, like a Letterboxd upload:
+
+| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
+|---|---|---|---|---|
+| Popularity baseline | 0.293 | 0.722 | 0.234 | 0.2% |
+| Item-item | 0.519 | 0.860 | 0.376 | 8.7% |
+| **ALS (used in the app)** | **0.557** | **0.893** | **0.444** | 7.7% |
+
+**Hit@1** is how often the top pick is a movie that person liked. **Hit@10** is how
+often at least one of the top 10 is. **NDCG@10** also rewards ranking those movies
+higher. **Coverage** is the share of movies that ever get recommended. The two tables
+leave different movies to find, so do not compare one with the other.
+
+Every gain over the baseline is larger than its 95% margin of error. ALS also beats
+item-item on every metric except Hit@1 after the quiz, where they tie (+0.009 ± 0.012).
+
+![Hit@10 against the number of quiz answers](docs/hit_rate_by_answers.png)
+
+One answer already helps. Each further answer adds less, so 3 is a fair trade between
+accuracy and effort.
+
+### What these numbers do not show
+
+- A movie someone never rated counts as a miss, even if they would have loved it. So
+  these tests understate every model, and they favor well-known movies.
+- Simulated users only get asked about movies they have rated. Real users will answer
+  "haven't seen it" more often.
+- This is a test on past ratings. No real users have tried the app yet.
+- Recommendations lean towards famous movies and sequels to ones you liked.
+- The ratings end in October 2023, so newer movies are missing.
+
+On the small development dataset (122 test users) the models are closer together, and
+the item-item model is used there:
+
+| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
+|---|---|---|---|---|
+| Popularity baseline | 0.408 | 0.772 | 0.291 | 1.2% |
+| Item-item | 0.436 | 0.821 | 0.336 | 26.0% |
+| ALS | 0.425 | 0.833 | 0.326 | 27.3% |
 
 ## Setup
 
-Requires Python 3.11 or newer.
+Requires Python 3.11 or newer, and about 3 GB of disk space for the full dataset.
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv venv.nosync
+source venv.nosync/bin/activate
 pip install -e '.[dev]'
 ```
 
-On a Mac, do not name the environment `.venv` if the project is in a folder synced
-by iCloud, such as Desktop. macOS marks its files as hidden, Python then ignores
-the link to this project, and you get `No module named 'recommender'`.
+The `.nosync` ending matters if the project is in a folder synced by iCloud, such as
+the Desktop on a Mac. Without it, iCloud can move the installed packages off the disk,
+and Python hangs while they download again.
 
-Download `ml-latest-small.zip` from
-[grouplens.org/datasets/movielens](https://grouplens.org/datasets/movielens/) and
-unzip it into `data/`, so that `data/ml-latest-small/ratings.csv` exists. Then:
+Download the data from
+[grouplens.org/datasets/movielens](https://grouplens.org/datasets/movielens/):
+
+| Dataset | Unzip so that this file exists | Use |
+|---|---|---|
+| MovieLens 32M | `data/large.nosync/ml-32m/ratings.csv` | The real app |
+| `ml-latest-small` | `data/ml-latest-small/ratings.csv` | Quick development |
+
+Then build the database, train both models and start the app. This takes a few minutes:
 
 ```bash
-python -m recommender.load_data     # build data/movies.db
-python -m recommender.similarity    # train the model
-python -m recommender.quiz          # get a recommendation
+python -m recommender.load_data --dataset 32m
+python -m recommender.similarity --dataset 32m
+python -m recommender.als --dataset 32m
+streamlit run app.py
 ```
+
+For the small dataset, leave out `--dataset 32m` and the `als` step. The app uses the
+largest dataset that is ready.
 
 Other commands:
 
 ```bash
-python -m recommender.recommend --genre Comedy   # show the popularity baseline
-python -m recommender.evaluate                   # compare the models
-pytest                                           # run the tests
+python -m recommender.quiz --dataset 32m                                      # command line
+python -m recommender.quiz --dataset 32m --letterboxd tests/sample_export     # made-up upload
+python -m recommender.evaluate --dataset 32m                                  # quiz results
+python -m recommender.evaluate --dataset 32m --upload                         # upload results
+pytest
 ```
 
-## Results
-
-Tested on 122 users kept out of training. Each one takes a simulated quiz with 3
-answers, five times, and we check whether other movies they liked are recommended.
-
-| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
-|---|---|---|---|---|
-| Popularity baseline | 0.411 | 0.751 | 0.275 | 1.2% |
-| Item-item | 0.438 | 0.821 | 0.336 | 26.0% |
-
-- **Hit@10** is how often at least one of the top 10 is a movie the user liked.
-  **NDCG@10** also rewards ranking those movies higher. **Coverage** is the share of
-  movies that ever get recommended.
-- The gains in Hit@10 (+0.070 ± 0.044) and NDCG@10 (+0.061 ± 0.029) are clear at 95%
-  confidence. The gain in Hit@1 (+0.026 ± 0.081) is too small to be sure of.
-- Within a single genre the gains are smaller, and often within the margin of error.
-- A movie a user never rated counts as a miss, even if they would have loved it, so
-  these numbers understate both models. They also favor well-known movies.
-
-![Hit@10 against the number of quiz answers](docs/hit_rate_by_answers.png)
-
-More answers help, but slowly: 79% with one answer, 82% with three, 84% with five.
-
-## How the recommendations work
-
-1. **Similarity.** Subtract each user's average rating, then compute the cosine
-   similarity between every pair of movies. Multiply by `n / (n + 100)`, where `n` is
-   the number of people who rated both, so a few shared raters prove little. Keep each
-   movie's 100 nearest neighbors.
-2. **Score.** Add up a candidate's similarity to the liked movies, with a bonus for
-   being connected to several of them, and subtract a quarter of its similarity to the
-   disliked ones.
-3. **Reason.** The liked movies that contributed most become "because you liked X".
-4. **Fallback.** With no likes, or fewer than 5 candidates, use the baseline.
-
-Quiz questions are movies that many people have rated and that split opinion, skipping
-any too similar to one already asked.
-
-The settings were chosen by cross-validation on the training users. Subtracting
-dislikes at full weight made results worse, which is why they count for a quarter.
-
-## How the baseline works
-
-A plain average would rank a movie with one 5-star rating above everything else.
-Instead, each movie starts with 50 imaginary ratings at the overall average, and
-its real ratings gradually outweigh them:
+## How it works
 
 ```
-score = (sum of ratings + 50 * overall average) / (number of ratings + 50)
+MovieLens CSVs -> SQLite -> train models -> quiz or upload -> one recommendation
 ```
 
-Movies with fewer than 20 ratings are left out. The baseline ignores personal
-taste, so it is the score the later models have to beat.
+| File | Job |
+|---|---|
+| `load_data.py` | CSV to SQLite, in one transaction |
+| `datasets.py` | Paths and settings for each dataset |
+| `similarity.py` | Trains the item-item model |
+| `als.py` | Trains the ALS model, and scores new users |
+| `recommend.py` | Baseline, scoring, filtering and reasons |
+| `quiz.py` | Picks questions and runs a session |
+| `letterboxd.py` | Reads exports and matches titles |
+| `evaluate.py` | Tests the models on held-out users |
+| `app.py` | The web interface, with no logic of its own |
+
+**Popularity baseline.** A plain average would rank a movie with one 5-star rating
+first. Instead, each movie starts with many imaginary average ratings, which its real
+ratings gradually outweigh. Every model has to beat this.
+
+**Item-item.** Subtract each user's average rating, then compare every pair of movies:
+do the same people like both? Matches based on few shared raters count for less. A
+movie's score is its similarity to the ones you liked, minus a quarter of its similarity
+to the ones you did not. Subtracting dislikes in full made results worse.
+
+**ALS (matrix factorization).** Gives every movie 32 numbers that capture who likes it.
+A new user's own 32 numbers are solved from their answers in about a millisecond, with
+no retraining. The score splits exactly into a part per liked movie, which gives the
+"because you liked X" reason.
+
+**Quiz questions** are movies many people have rated and disagree about, skipping any
+too similar to one already asked.
+
+**Fair testing.** Test users are removed from the database before anything is trained.
+Settings were chosen on separate users, never on the test users.
+
+**Letterboxd matching.** Titles are normalized ("Matrix, The" becomes "thematrix"), then
+matched with a year at most one apart. Films not found are listed. A rating counts as a
+like if it is at or above that person's own average. This has been tested with a made-up
+export, but not yet with a real one.
 
 ## Data and license
 
-The datasets are not included in this repository. MovieLens may not be used
-commercially without permission; see the `README.txt` in the download for the full
-terms. This project is not endorsed by the University of Minnesota or GroupLens.
+The datasets are not included here. **MovieLens may not be used commercially without
+permission** from the GroupLens Research Project; see the `README.txt` in each download.
+A commercial version of this app would need that permission or another source of ratings.
+This project is not endorsed by the University of Minnesota or GroupLens.
 
 > F. Maxwell Harper and Joseph A. Konstan. 2015. The MovieLens Datasets: History
 > and Context. ACM Transactions on Interactive Intelligent Systems (TiiS) 5, 4:
