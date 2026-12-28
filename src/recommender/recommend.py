@@ -14,6 +14,7 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from enum import IntEnum
 
 import numpy as np
 
@@ -25,6 +26,10 @@ from recommender.similarity import ItemModel
 # Full weight (1.0) made results worse in cross-validation on the training users:
 # even a movie someone disliked says something about the kind of movies they watch.
 DISLIKE_WEIGHT = 0.25
+# How much an "it was OK" counts next to a like. Tried from 0 to 1 on 2,000 validation
+# users of the 32M dataset: a small pull beat ignoring it or counting it in full.
+# Counting likes for more made no difference, and pushing harder on dislikes did worse.
+OK_WEIGHT = 0.25
 # Extra credit for each liked movie a candidate is connected to beyond the first.
 # 0.25 means a candidate linked to three liked movies scores 50% higher.
 CONNECTION_BONUS = 0.25
@@ -112,6 +117,14 @@ def popular_movies(
     return movies[:limit]
 
 
+class Answer(IntEnum):
+    """What someone thought of a movie. True and False also work, as 1 and 0."""
+
+    DISLIKED = 0
+    LIKED = 1
+    OK = 2
+
+
 @dataclass(frozen=True)
 class Recommendation:
     movie_id: int
@@ -176,27 +189,29 @@ class Recommender:
 
     def recommend(
         self,
-        profile: Mapping[int, bool],
+        profile: Mapping[int, Answer | bool],
         genre: str | None = None,
         limit: int = 1,
         exclude: Collection[int] = (),
     ) -> list[Recommendation]:
         """Return the best movies for a user, best first.
 
-        `profile` maps movie ids to True (liked) or False (didn't like). Movies in
-        the profile are never recommended, and neither are those in `exclude`.
+        `profile` maps movie ids to answers. Movies in the profile are never
+        recommended, and neither are those in `exclude`.
         """
         allowed = self.in_genre(genre).copy()
         skip = set(exclude) | set(profile)
         allowed[self.positions(skip)] = False
 
-        liked = self.positions([id_ for id_, is_liked in profile.items() if is_liked])
-        disliked = self.positions([id_ for id_, is_liked in profile.items() if not is_liked])
+        liked, ok, disliked = (
+            self.positions([id_ for id_, given in profile.items() if given == answer])
+            for answer in (Answer.LIKED, Answer.OK, Answer.DISLIKED)
+        )
 
         if not liked:
             return self._fallback(genre, limit, skip)
 
-        scores, from_liked = self._score(liked, disliked, genre)
+        scores, from_liked = self._score(liked, ok, disliked, genre)
         candidates = np.flatnonzero(allowed & (scores > 0))
         if len(candidates) < MIN_CANDIDATES:
             return self._fallback(genre, limit, skip)
@@ -211,7 +226,7 @@ class Recommender:
         ]
 
     def _score(
-        self, liked: list[int], disliked: list[int], genre: str | None
+        self, liked: list[int], ok: list[int], disliked: list[int], genre: str | None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return (each movie's score, how much each liked movie contributed to it).
 
@@ -221,6 +236,7 @@ class Recommender:
 
         # One row per liked movie, one column per candidate.
         from_liked = self.model.neighbors[liked].toarray() * importance[liked, None]
+        from_ok = self.model.neighbors[ok].toarray() * importance[ok, None]
         from_disliked = (
             self.model.neighbors[disliked].toarray() * importance[disliked, None]
         )
@@ -229,6 +245,7 @@ class Recommender:
         bonus = 1 + self.connection_bonus * extra
         scores = (
             from_liked.sum(axis=0) * bonus
+            + OK_WEIGHT * from_ok.sum(axis=0)
             - self.dislike_weight * from_disliked.sum(axis=0)
         )
         scores[connections == 0] = 0
@@ -260,10 +277,10 @@ class AlsRecommender(Recommender):
         self.als = als
 
     def _score(
-        self, liked: list[int], disliked: list[int], genre: str | None
+        self, liked: list[int], ok: list[int], disliked: list[int], genre: str | None
     ) -> tuple[np.ndarray, np.ndarray]:
-        from_liked = self.als.contributions(liked, disliked)
-        return from_liked.sum(axis=0), from_liked
+        parts = self.als.contributions(liked, disliked, ok, OK_WEIGHT)
+        return parts.sum(axis=0), parts[: len(liked)]
 
 
 def main() -> None:

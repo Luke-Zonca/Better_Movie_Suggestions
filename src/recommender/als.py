@@ -11,6 +11,7 @@ Usage:
 
 import argparse
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,18 +41,26 @@ class AlsModel:
         gram = self.factors.T @ self.factors + self.regularization * np.eye(size)
         object.__setattr__(self, "_gram", gram)
 
-    def contributions(self, liked: list[int], disliked: list[int]) -> np.ndarray:
-        """Score every movie for a new user, split by which liked movie it came from.
+    def contributions(
+        self,
+        liked: list[int],
+        disliked: list[int],
+        ok: Sequence[int] = (),
+        ok_weight: float = 0.0,
+    ) -> np.ndarray:
+        """Score every movie for a new user, split by which movie it came from.
 
         This is the ALS user step. The user's factors x solve A x = b, where
             A = gram + (alpha - 1) * sum of f f^T over the rated movies' factors f
-            b = alpha * sum of f over the liked movies
-        Because b is a sum over liked movies, so are the scores. That gives the
-        "because you liked X" reason. Row i belongs to liked[i].
+            b = alpha * sum of (pull * f) over the liked and OK movies
+        and pull is 1 for a like and `ok_weight` for an OK. Because b is a sum over
+        movies, so are the scores. That gives the "because you liked X" reason. The
+        rows are the liked movies in order, then the OK ones.
         """
-        rated = self.factors[[*liked, *disliked]]
+        rated = self.factors[[*liked, *ok, *disliked]]
+        pull = np.array([1.0] * len(liked) + [ok_weight] * len(ok))
         a = self._gram + (self.alpha - 1) * rated.T @ rated
-        users = np.linalg.solve(a, self.alpha * self.factors[liked].T)
+        users = np.linalg.solve(a, self.alpha * pull * self.factors[[*liked, *ok]].T)
         return users.T @ self.factors.T
 
     def save(self, path: Path) -> None:

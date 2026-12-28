@@ -6,6 +6,7 @@ Usage:
 
 import os
 import re
+from collections.abc import Callable
 
 import streamlit as st
 
@@ -13,6 +14,7 @@ from recommender.bundle import fetch_if_configured
 from recommender.datasets import best_available
 from recommender.letterboxd import ExportError, TasteProfile, build_profile, read_export
 from recommender.quiz import ANSWERS_NEEDED, Engine, QuizSession, load_engine
+from recommender.recommend import Answer
 
 ANYTHING = "Anything"
 MAX_UNMATCHED_SHOWN = 50
@@ -55,13 +57,13 @@ def show_next_pick() -> None:
     st.session_state.stage = "pick" if st.session_state.pick else "empty"
 
 
-def answer_question(liked: bool | None) -> None:
-    st.session_state.session.answer(st.session_state.question, liked)
+def answer_question(answer: Answer | None) -> None:
+    st.session_state.session.answer(st.session_state.question, answer)
     advance_quiz()
 
 
-def rate_pick(liked: bool) -> None:
-    st.session_state.session.answer(st.session_state.pick.movie_id, liked)
+def rate_pick(answer: Answer) -> None:
+    st.session_state.session.answer(st.session_state.pick.movie_id, answer)
     show_next_pick()
 
 
@@ -122,6 +124,16 @@ def show_welcome(engine: Engine) -> None:
     )
 
 
+def show_answer_buttons(on_click: Callable[[Answer], None]) -> None:
+    choices = {
+        "👍 Liked it": Answer.LIKED,
+        "😐 It was OK": Answer.OK,
+        "👎 Didn't like it": Answer.DISLIKED,
+    }
+    for column, (label, answer) in zip(st.columns(len(choices)), choices.items()):
+        column.button(label, width="stretch", on_click=on_click, args=(answer,))
+
+
 def show_quiz(engine: Engine) -> None:
     session: QuizSession = st.session_state.session
     answered = min(len(session.profile), ANSWERS_NEEDED)
@@ -131,10 +143,8 @@ def show_quiz(engine: Engine) -> None:
     with st.container(height=TITLE_HEIGHT, border=False):
         st.header(title_of(engine, st.session_state.question), anchor=False)
 
-    liked, disliked, unseen = st.columns(3)
-    liked.button("👍 Liked it", width="stretch", on_click=answer_question, args=(True,))
-    disliked.button("👎 Didn't like it", width="stretch", on_click=answer_question, args=(False,))
-    unseen.button("Haven't seen it", width="stretch", on_click=answer_question, args=(None,))
+    show_answer_buttons(answer_question)
+    st.button("Haven't seen it", width="stretch", on_click=answer_question, args=(None,))
     if answered == ANSWERS_NEEDED:
         st.caption("We need at least one movie you liked, so here is another.")
 
@@ -167,9 +177,7 @@ def show_pick(engine: Engine) -> None:
 def show_rate(engine: Engine) -> None:
     show_movie(engine)
     st.write("Did you like it? Your answer improves the next pick.")
-    liked, disliked = st.columns(2)
-    liked.button("👍 Liked it", width="stretch", on_click=rate_pick, args=(True,))
-    disliked.button("👎 Didn't like it", width="stretch", on_click=rate_pick, args=(False,))
+    show_answer_buttons(rate_pick)
 
 
 def show_enjoy(engine: Engine) -> None:

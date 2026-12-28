@@ -166,6 +166,10 @@ A new user's own 32 numbers are solved from their answers in about a millisecond
 no retraining. The score splits exactly into a part per liked movie, which gives the
 "because you liked X" reason.
 
+**"It was OK"** counts as a quarter of a like. On 2,000 validation users this did better
+than ignoring those answers or counting them in full. The results above were measured
+with only "liked" and "didn't like".
+
 **Quiz questions** are movies many people have rated and disagree about, skipping any
 too similar to one already asked.
 

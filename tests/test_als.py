@@ -6,7 +6,7 @@ import pytest
 from scipy import sparse
 
 from recommender.als import AlsModel, train_als
-from recommender.recommend import AlsRecommender
+from recommender.recommend import OK_WEIGHT, AlsRecommender, Answer, Recommender
 from recommender.similarity import train
 
 
@@ -65,3 +65,19 @@ def test_save_and_load(als, tmp_path):
     als.save(path)
     loaded = AlsModel.load(path)
     np.testing.assert_allclose(loaded.contributions([0], [9]), als.contributions([0], [9]))
+
+
+def test_ok_pulls_less_than_a_like(als):
+    ok, full = (als.contributions([0], [], ok=[9], ok_weight=w) for w in (OK_WEIGHT, 1.0))
+    np.testing.assert_allclose(ok[1], OK_WEIGHT * full[1])
+
+
+@pytest.mark.parametrize("kind", [Recommender, AlsRecommender])
+def test_ok_is_never_given_as_a_reason(taste_db, als, kind):
+    with closing(sqlite3.connect(taste_db)) as conn:
+        model = train(conn, min_ratings=1)
+        models = (model, als) if kind is AlsRecommender else (model,)
+        recommender = kind(conn, *models, min_ratings=1)
+    picks = recommender.recommend({1: Answer.LIKED, 2: Answer.OK}, limit=5)
+    assert picks and all(pick.because_of in [(1,), ()] for pick in picks)
+    assert 2 not in {pick.movie_id for pick in picks}

@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from recommender.quiz import MAX_QUESTIONS, QuizSession, play
+from recommender.recommend import Answer
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ def test_seen_recommendation_joins_the_profile(session):
     answer_all(session, [True, True, True])
     pick = session.recommend()
     session.answer(pick.movie_id, False)
-    assert session.profile[pick.movie_id] is False
+    assert session.profile[pick.movie_id] == Answer.DISLIKED
 
 
 def test_genre_limits_questions_and_recommendations(recommender, picker):
@@ -76,3 +77,10 @@ def test_play_runs_the_whole_loop(session, monkeypatch, capsys):
     assert "Please type one of" in output
     assert output.count("Watch this") == 2
     assert "Enjoy!" in output
+
+
+def test_ok_answers_count_but_a_like_is_still_needed(session):
+    answer_all(session, [Answer.OK, Answer.OK, Answer.OK])
+    assert not session.quiz_finished
+    session.answer(session.next_question(), Answer.LIKED)
+    assert session.quiz_finished

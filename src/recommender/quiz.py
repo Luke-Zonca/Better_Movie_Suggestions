@@ -27,7 +27,7 @@ from recommender.letterboxd import (
     display_title,
     read_export,
 )
-from recommender.recommend import AlsRecommender, Recommendation, Recommender
+from recommender.recommend import AlsRecommender, Answer, Recommendation, Recommender
 from recommender.similarity import ItemModel
 
 ANSWERS_NEEDED = 3
@@ -112,8 +112,10 @@ class QuizSession:
         # Movies the model does not know are dropped: they cannot affect the result,
         # so they should not count towards the answers needed.
         known = {int(movie_id) for movie_id in recommender.model.movie_ids}
-        self.profile: dict[int, bool] = {  # movie id -> liked?
-            id_: liked for id_, liked in (taste.liked if taste else {}).items() if id_ in known
+        self.profile: dict[int, Answer] = {
+            id_: Answer(liked)
+            for id_, liked in (taste.liked if taste else {}).items()
+            if id_ in known
         }
         self.watched = taste.watched if taste else frozenset()
         self.shown: set[int] = set()  # questions and recommendations
@@ -121,7 +123,7 @@ class QuizSession:
 
     @property
     def quiz_finished(self) -> bool:
-        has_enough = len(self.profile) >= ANSWERS_NEEDED and any(self.profile.values())
+        has_enough = len(self.profile) >= ANSWERS_NEEDED and Answer.LIKED in self.profile.values()
         return has_enough or self.num_questions >= MAX_QUESTIONS
 
     def next_question(self) -> int | None:
@@ -135,12 +137,12 @@ class QuizSession:
             self.num_questions += 1
         return movie_id
 
-    def answer(self, movie_id: int, liked: bool | None) -> None:
+    def answer(self, movie_id: int, answer: Answer | bool | None) -> None:
         """Record an answer. None means "haven't seen", which tells us nothing."""
         if movie_id not in self.shown:
             raise ValueError(f"movie {movie_id} has not been shown")
-        if liked is not None:
-            self.profile[movie_id] = liked
+        if answer is not None:
+            self.profile[movie_id] = Answer(answer)
 
     def recommend(self) -> Recommendation | None:
         """Return one movie not shown before, or None if the genre has run out."""
@@ -189,7 +191,11 @@ def load_engine(dataset: Dataset) -> Engine:
         )
 
 
-def ask(prompt: str, choices: dict[str, bool | None]) -> bool | None:
+# What to type for each answer on the command line.
+ANSWER_KEYS = {"y": Answer.LIKED, "o": Answer.OK, "n": Answer.DISLIKED}
+
+
+def ask(prompt: str, choices: dict[str, Answer | bool | None]) -> Answer | bool | None:
     """Ask until the user types one of the choices."""
     while True:
         reply = input(prompt).strip().lower()
@@ -218,10 +224,11 @@ def ask_genre(genres: list[str]) -> str | None:
 def play(session: QuizSession, titles: dict[int, str]) -> None:
     """Run one session on the command line."""
     if not session.quiz_finished:
-        print("\nHave you seen these? y = liked, n = didn't like, s = haven't seen\n")
+        print("\nHave you seen these?")
+        print("y = liked, o = it was OK, n = didn't like, s = haven't seen\n")
     while (movie_id := session.next_question()) is not None:
-        liked = ask(f"  {titles[movie_id]} [y/n/s]: ", {"y": True, "n": False, "s": None})
-        session.answer(movie_id, liked)
+        answer = ask(f"  {titles[movie_id]} [y/o/n/s]: ", ANSWER_KEYS | {"s": None})
+        session.answer(movie_id, answer)
 
     while (pick := session.recommend()) is not None:
         print(f"\nWatch this: {titles[pick.movie_id]}")
@@ -234,8 +241,8 @@ def play(session: QuizSession, titles: dict[int, str]) -> None:
         if not ask("Have you seen it? [y/n]: ", {"y": True, "n": False}):
             print("Enjoy!")
             return
-        liked = ask("Did you like it? [y/n]: ", {"y": True, "n": False})
-        session.answer(pick.movie_id, liked)
+        answer = ask("Did you like it? (o = it was OK) [y/o/n]: ", ANSWER_KEYS)
+        session.answer(pick.movie_id, answer)
     print("\nThat is every movie I can suggest in this genre.")
 
 

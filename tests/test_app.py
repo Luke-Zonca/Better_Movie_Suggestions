@@ -48,7 +48,7 @@ def test_whole_loop(app):
     first = app.title[0].value
 
     click(app, "Yes, I've seen it")
-    click(app, "👍 Liked it")
+    click(app, "It was OK")
     assert app.title[0].value != first
 
     click(app, "No, I'll watch it")
