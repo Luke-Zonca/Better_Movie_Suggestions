@@ -13,6 +13,9 @@ this one.
 - Pick a genre, or say what mood you are in if you are not sure.
 - Already seen the recommendation? Say whether you liked it, and the next one improves.
 - On Letterboxd? Upload your export and skip the questions. It is never saved.
+- Changed your mind? Go back a step, or turn a pick down and get another.
+- Knows movie series: no jumping ahead, and no sequels to one you disliked.
+- Can remember your ratings for next time, in your own browser, if you ask it to.
 
 ## Results
 
@@ -54,7 +57,8 @@ accuracy and effort.
   "haven't seen it" more often.
 - This is a test on past ratings. No real users have tried the app yet.
 - Recommendations lean towards famous movies and sequels to ones you liked.
-- The ratings end in October 2023, so newer movies are missing.
+- The ratings end in October 2023. The only newer movies it can suggest are about 50
+  sequels to movies you liked, and these tests cannot measure those.
 
 On the small development dataset (122 test users) the models are closer together, and
 the item-item model is used there:
@@ -93,6 +97,7 @@ Then build the database, train both models and start the app. This takes a few m
 python -m recommender.load_data --dataset 32m
 python -m recommender.similarity --dataset 32m
 python -m recommender.als --dataset 32m
+python -m recommender.series --dataset 32m  # needs the internet
 streamlit run app.py --server.address localhost
 ```
 
@@ -127,8 +132,11 @@ these settings. On Streamlit Community Cloud they go under "Secrets":
 ```toml
 APP_BUNDLE_URL = "https://..."
 APP_BUNDLE_SHA256 = "..."  # printed by the command above
-FEEDBACK_URL = "https://..."  # optional survey link
+FEEDBACK_DATABASE = "postgresql://..."  # optional, turns on the questionnaire
+FEEDBACK_URL = "https://..."  # optional, a link to a survey elsewhere
 ```
+
+When a new bundle is ready, change both bundle settings and reboot the app.
 
 The bundle comes from MovieLens, so its license applies to the bundle too. See
 [docs/pilot.md](docs/pilot.md) for the pilot plan.
@@ -148,6 +156,9 @@ MovieLens CSVs -> SQLite -> train models -> quiz or upload -> one recommendation
 | `recommend.py` | Baseline, scoring, filtering and reasons |
 | `bundle.py` | Packs the files the live app needs, and downloads them |
 | `quiz.py` | Picks questions and runs a session |
+| `series.py` | Finds out which movies form a series, and what comes next |
+| `memory.py` | What a returning visitor's browser keeps |
+| `feedback.py` | Saves questionnaire answers |
 | `letterboxd.py` | Reads exports and matches titles |
 | `evaluate.py` | Tests the models on held-out users |
 | `app.py` | The web interface, with no logic of its own |
@@ -174,6 +185,21 @@ with only "liked" and "didn't like".
 mood is a group of genres, and limits the quiz and the pick just as a genre does. Two
 other ideas were tested and dropped, because neither improved results: asking about
 movies from more varied genres, and leaning towards the genres of liked movies.
+
+**Series** come from [Wikidata](https://www.wikidata.org), which is free for any use.
+If someone dislikes more movies in a series than they like, the rest of it is left out.
+If the model's pick skips ahead, the next one they have not seen is suggested instead.
+Every other pick can be a sequel that came out after our ratings end. On 2,000
+validation users this made no measurable difference to the first pick (0.476 to 0.481).
+Two pushier versions made picks worse and were dropped: always moving to the next movie
+(0.439), and regularly suggesting older sequels.
+
+**Branching out.** After five picks in one genre, every other pick comes from outside
+it, and says so. Five is a judgment, not a tested number.
+
+**Remembering people** needs no account. If they ask for it, their ratings are kept in
+their own browser and nowhere else. So it works on one device only, and Safari may erase
+it after a week without a visit. Uploaded Letterboxd files are never included.
 
 **Quiz questions** are movies many people have rated and disagree about, skipping any
 too similar to one already asked.

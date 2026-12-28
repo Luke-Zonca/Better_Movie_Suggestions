@@ -166,6 +166,8 @@ class Recommendation:
     movie_id: int
     # Liked movies that led here, strongest first. Empty for a baseline pick.
     because_of: tuple[int, ...] = ()
+    next_in_series: bool = False  # of a series they like
+    branched_out: bool = False  # outside the genre they chose
 
 
 class Recommender:

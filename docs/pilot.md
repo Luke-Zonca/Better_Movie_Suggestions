@@ -14,7 +14,8 @@ friends, because friends are kind. Include a few Letterboxd users.
 2. **Send the link** with this message:
    > I built a site that picks one movie for you. Next time you can't decide what to
    > watch, try it: LINK. It takes a minute, and there is a short survey at the end.
-3. **After a week**, ask each person whether they watched the pick.
+3. **After a week**, ask each person to open the site again. If they turned on "Remember
+   my ratings", it asks how the movie was. Ask the others yourself.
 4. **After two weeks**, compare the answers with the targets below.
 
 ## Survey (shown after someone accepts a pick)
@@ -22,9 +23,23 @@ friends, because friends are kind. Include a few Letterboxd users.
 1. Had you heard of this movie before? (yes / no)
 2. How likely are you to watch it this week? (1 to 5)
 3. Did the reason we gave make sense? (yes / no)
-4. How would you have picked a movie otherwise? (open)
-5. What was confusing or annoying? (open)
-6. May we ask you next week whether you watched it? (optional contact)
+4. Was anything confusing or annoying? (open)
+
+It is built into the app and anonymous. It only appears once there is somewhere to save
+the answers, because the free hosting wipes its disk:
+
+1. Create a free database at [neon.com](https://neon.com) and copy its connection string.
+2. In Streamlit, open the app's settings, then "Secrets", and add
+   `FEEDBACK_DATABASE = "postgresql://..."`. Never commit this address: it holds a password.
+
+The table is created by itself. To read the answers, run this in Neon's SQL editor:
+
+```sql
+SELECT question, answer, COUNT(*) AS people
+FROM feedback
+GROUP BY question, answer
+ORDER BY question, people DESC;
+```
 
 ## Targets, set before starting
 
@@ -39,4 +54,4 @@ signal, not proof.
 
 ## Limits to tell people about
 
-It is a non-commercial demo, and movies after October 2023 are missing.
+It is a non-commercial demo, and most movies after October 2023 are missing.

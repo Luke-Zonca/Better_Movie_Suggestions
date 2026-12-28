@@ -25,19 +25,20 @@ BUNDLE_PATH = Path("data/app-bundle.zip")
 URL_SETTING = "APP_BUNDLE_URL"
 HASH_SETTING = "APP_BUNDLE_SHA256"
 MAX_BUNDLE_BYTES = 200_000_000
-TABLES = ("movies", "genres", "movie_genres", "movie_stats")
+# Which bundle is installed, so that a new one replaces it.
+INSTALLED_PATH = Path("models/installed-bundle.txt")
 
 
 def copy_without_ratings(source: Path, target: Path) -> None:
     """Copy the database, leaving its ratings table empty."""
     with closing(sqlite3.connect(target)) as conn:
         conn.execute("ATTACH ? AS full", (str(source),))
-        for (statement,) in conn.execute(
-            "SELECT sql FROM full.sqlite_master WHERE type = 'table'"
+        for table, statement in conn.execute(
+            "SELECT name, sql FROM full.sqlite_master WHERE type = 'table'"
         ).fetchall():
             conn.execute(statement)
-        for table in TABLES:
-            conn.execute(f"INSERT INTO main.{table} SELECT * FROM full.{table}")
+            if table != "ratings":
+                conn.execute(f"INSERT INTO main.{table} SELECT * FROM full.{table}")
         conn.commit()
 
 
@@ -78,11 +79,14 @@ def fetch_bundle(url: str, expected_hash: str, dataset: Dataset = FULL) -> None:
 
 
 def fetch_if_configured() -> bool:
-    """Fetch the bundle if this server's settings say where it is."""
+    """Fetch the bundle this server's settings name, unless it is already installed."""
     url, expected_hash = os.environ.get(URL_SETTING), os.environ.get(HASH_SETTING)
     if not url or not expected_hash:
         return False
+    if INSTALLED_PATH.exists() and INSTALLED_PATH.read_text() == expected_hash:
+        return False
     fetch_bundle(url, expected_hash)
+    INSTALLED_PATH.write_text(expected_hash)
     return True
 
 

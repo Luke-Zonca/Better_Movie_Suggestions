@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+from recommender import bundle
 from recommender import datasets
 from recommender.als import train_als
 from recommender.bundle import build_bundle, fetch_bundle
@@ -51,3 +52,15 @@ def test_a_changed_bundle_is_refused(trained, tmp_path):
     with pytest.raises(ValueError, match="does not match"):
         fetch_bundle(bundle.as_uri(), "0" * 64, server)
     assert not server.db_path.exists()
+
+
+def test_a_new_bundle_replaces_the_old_one(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "models").mkdir()
+    fetched = []
+    monkeypatch.setattr(bundle, "fetch_bundle", lambda url, hash_: fetched.append(hash_))
+    monkeypatch.setenv(bundle.URL_SETTING, "https://example.com/bundle.zip")
+    for hash_ in ("one", "one", "two"):
+        monkeypatch.setenv(bundle.HASH_SETTING, hash_)
+        bundle.fetch_if_configured()
+    assert fetched == ["one", "two"]

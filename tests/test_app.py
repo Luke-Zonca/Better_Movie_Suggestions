@@ -1,6 +1,8 @@
 """Click through the web app without a browser."""
 
 import dataclasses
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -8,7 +10,9 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from recommender import datasets, quiz
+from recommender.memory import Memory
 from recommender.quiz import load_engine
+from recommender.recommend import Answer
 
 APP = str(Path(__file__).parent.parent / "app.py")
 
@@ -28,6 +32,7 @@ def engine(taste_db, recommender, tmp_path):
 
 @pytest.fixture
 def app(engine, monkeypatch):
+    monkeypatch.delenv("FEEDBACK_DATABASE", raising=False)
     monkeypatch.setattr(datasets, "best_available", lambda: datasets.SMALL)
     monkeypatch.setattr(quiz, "load_engine", lambda dataset: engine)
     st.cache_resource.clear()
@@ -63,9 +68,14 @@ def test_running_out_of_movies(app):
     click(app, "Find my movie")
     for _ in range(3):
         click(app, "👍 Liked it")
-    for _ in range(5):  # eight romance movies, minus the three in the quiz
+    captions = []
+    for _ in range(13):  # sixteen movies, minus the three in the quiz
+        captions.append(app.caption[0].value)
         click(app, "Yes, I've seen it")
         click(app, "👍 Liked it")
+    # All five romance movies come first, then the app branches out by itself.
+    assert captions[:5] == ["Tonight, watch"] * 5
+    assert captions[5].startswith("Something different")
     assert app.header[0].value == "No more suggestions"
 
 
@@ -104,3 +114,113 @@ def test_picking_a_genre_skips_the_mood_question(app):
     app.selectbox[0].select("Romance").run()
     click(app, "Find my movie")
     assert app.session_state.stage == "quiz"
+
+
+def reach_a_pick(app):
+    click(app, "Find my movie")
+    click(app, "Surprise me")
+    for _ in range(3):
+        click(app, "👍 Liked it")
+
+
+def test_back_returns_to_the_movie_and_changes_the_answer(app):
+    click(app, "Find my movie")
+    click(app, "Surprise me")
+    first = app.header[0].value
+    click(app, "Didn't like it")
+    second = app.header[0].value
+    click(app, "← Back")
+    assert app.header[0].value == first
+
+    click(app, "👍 Liked it")
+    assert app.header[0].value == second  # the same movie, not a new one
+    assert list(app.session_state.session.profile.values()) == [Answer.LIKED]
+
+
+def test_back_all_the_way_to_the_start(app):
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+    for _ in range(6):
+        click(app, "← Back")
+    assert app.title[0].value == "One movie. Picked for you."
+    assert not [button for button in app.button if "Back" in button.label]
+
+
+def test_turning_down_a_pick_leaves_taste_alone(app):
+    reach_a_pick(app)
+    first, profile = app.title[0].value, dict(app.session_state.session.profile)
+    click(app, "I don't want to")
+    assert app.title[0].value != first
+    assert app.session_state.session.profile == profile
+
+
+def test_nothing_is_remembered_unless_asked(app):
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+    assert "memory" not in app.session_state
+
+
+def test_remembering_and_following_up(app):
+    reach_a_pick(app)
+    pick = app.title[0].value
+    click(app, "No, I'll watch it")
+    app.toggle[0].set_value(True).run()
+    assert len(app.session_state.memory.answers) == 4  # three ratings and the pick
+    click(app, "Start over")
+
+    assert pick in app.markdown[0].value
+    click(app, "👍 Liked it")
+    assert app.session_state.memory.pending is None
+    click(app, "Find my movie")
+    click(app, "Surprise me")
+    assert app.title[0].value != pick  # straight to a pick, with no questions
+    assert len(app.session_state.session.profile) == 4
+
+
+def test_not_watched_yet_is_asked_again_next_visit(app):
+    app.session_state.memory = Memory({1: Answer.LIKED, 2: None}, pending=2)
+    app.run()
+    click(app, "Haven't watched it yet")
+    assert app.session_state.memory.pending == 2
+    assert not [button for button in app.button if "yet" in button.label]
+
+
+def test_going_back_cancels_the_follow_up(app):
+    app.session_state.memory = Memory()
+    app.run()
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+    assert app.session_state.memory.pending is not None
+    click(app, "← Back")
+    assert app.session_state.memory.pending is None
+
+
+def test_forget_me(app):
+    app.session_state.memory = Memory({1: Answer.LIKED})
+    app.run()
+    click(app, "Forget me")
+    assert app.session_state.memory is None
+    assert not [button for button in app.button if button.label == "Forget me"]
+
+
+def test_questionnaire_is_saved_once(app, monkeypatch, tmp_path):
+    path = tmp_path / "feedback.db"
+    monkeypatch.setenv("FEEDBACK_DATABASE", str(path))
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+    app.radio[0].set_value("Yes")
+    app.radio[1].set_value(4)
+    click(app, "Send")
+    assert not [button for button in app.button if button.label == "Send"]
+    with closing(sqlite3.connect(path)) as conn:
+        saved = dict(conn.execute("SELECT question, answer FROM feedback"))
+    assert saved == {"heard of it": "Yes", "likely to watch": "4"}
+
+
+def test_failing_questionnaire_does_not_break_the_app(app, monkeypatch):
+    monkeypatch.setenv("FEEDBACK_DATABASE", "/no/such/folder/feedback.db")
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+    app.radio[0].set_value("Yes")
+    click(app, "Send")
+    assert "could not be sent" in app.warning[0].value

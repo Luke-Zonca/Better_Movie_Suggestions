@@ -1,32 +1,31 @@
 # To do
 
-- [ ] **1. Questionnaire at the end.** Ask for feedback after someone gets their movie.
-      The questions are drafted in `docs/pilot.md`.
-- [ ] **2. More up-to-date movies.** Our data ends in October 2023. Find a newer source
-      whose license allows our use. No scraping Letterboxd.
-- [ ] **3. Remember each user.** Save what they liked and did not like, so picks improve
-      the more they use it. Needs a way to recognize a returning user, an online
-      database, and a clear notice about what is saved. Uploaded Letterboxd files
-      are still never stored.
-- [ ] **4. Follow up next visit.** If they accepted a movie last time, ask whether they
-      watched it and how they liked it. Needs 3 first.
-- [ ] **5. Back button.** Go back to the previous movie, and change the answer given to it.
-- [x] **6. Middle answer.** "It was OK" counts as a quarter of a like. Tested: stronger
-      likes made no difference, and stronger dislikes made picks worse.
-- [ ] **7. Recognize series.** If someone did not like one movie in a series, do not
-      recommend the rest of it. Our data does not say which movies belong together, so
-      this needs a source for that (TMDB has "collections"; check its terms).
-- [ ] **8. Next in the series.** If someone likes a series, work out which ones they have
-      seen and recommend the next one in order. Uses the same series data as 7. Knowing
-      where they are works best with 3, or a Letterboxd upload.
-- [ ] **9. Branch out to other genres.** If someone picked a genre and keeps asking for
-      more, start including other genres they would probably like, and say so. Decide
-      after how many picks. Also replaces the "No more suggestions" dead end.
-- [x] **10. Movies in several genres.** Already works: a movie shows up under every genre
-      it has.
-- [ ] **11. "I don't want to watch that."** Let people turn down a pick they have not seen
-      and get another one. This is not the same as disliking it, so decide how much it
-      should count, if at all. Remembering it between visits needs 3.
-- [x] **12. Work out what they are in the mood for.** People who are not sure of a genre
-      now pick a mood, and can switch it later. Mood groups are our own judgment, so
-      check them in the pilot.
+Most important first. Numbers are the original ones, so they do not follow the order.
+
+- [ ] **Before the pilot: turn on the questionnaire.** Needs a free database, which only
+      Luke can create. Two steps in `docs/pilot.md`.
+- [ ] **2. More up-to-date movies.** Partly done: the app suggests about 50 newer movies
+      as sequels to ones people liked. Newer movies that are not sequels need newer
+      ratings. The Hugging Face Letterboxd set (December 2025) is labelled for
+      non-commercial use, but it says the data belongs to Letterboxd and does not say how
+      it was collected. Not used: Letterboxd prohibits scraping, and the person who
+      uploaded it may not have the right to license it.
+- [ ] **Check in the pilot:** the mood groups, and branching out after 5 picks. Both are
+      our own judgment.
+- [ ] **Remember people across devices.** Only worth it if pilot users ask, because it
+      needs accounts and storing personal data.
+
+## Done
+
+- [x] **1. Questionnaire at the end.** Built in and anonymous. Off until set up.
+- [x] **5. Back button.** Goes back any number of steps, and answers can be changed.
+- [x] **11. "I don't want to watch that."** Gives another pick and never suggests that
+      movie again. It does not change their taste, since they have not seen it.
+- [x] **3. Remember each user.** Kept in their own browser, only if they ask.
+- [x] **4. Follow up next visit.** Asks how last time's movie was, if they are remembered.
+- [x] **7. Recognize series.** The rest of a disliked series is left out.
+- [x] **8. Next in the series.** Suggests the next one they have not seen.
+- [x] **9. Branch out to other genres.** After 5 picks, every other pick is from outside.
+- [x] **6. Middle answer.** "It was OK" counts as a quarter of a like.
+- [x] **10. Movies in several genres.** Already worked.
+- [x] **12. Work out what they are in the mood for.** Mood question for unsure people.
