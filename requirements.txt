@@ -1,2 +1,3 @@
 # What a hosting service installs. To develop, see Setup in README.md.
-.
+# "-e" runs the code in src/ directly, so a new version is used as soon as it is pulled.
+-e .
