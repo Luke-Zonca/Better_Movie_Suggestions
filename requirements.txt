@@ -1,0 +1,2 @@
+# What a hosting service installs. To develop, see Setup in README.md.
+.

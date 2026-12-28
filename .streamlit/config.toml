@@ -1,5 +1,4 @@
 [server]
-address = "localhost"  # do not expose the app to the local network
 maxUploadSize = 20  # MB; a Letterboxd export is far smaller
 
 [client]

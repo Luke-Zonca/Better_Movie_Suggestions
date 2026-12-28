@@ -93,11 +93,14 @@ Then build the database, train both models and start the app. This takes a few m
 python -m recommender.load_data --dataset 32m
 python -m recommender.similarity --dataset 32m
 python -m recommender.als --dataset 32m
-streamlit run app.py
+streamlit run app.py --server.address localhost
 ```
 
 For the small dataset, leave out `--dataset 32m` and the `als` step. The app uses the
 largest dataset that is ready.
+
+The `--server.address localhost` part keeps the app private to your computer. Without it,
+others on your network can open it too.
 
 Other commands:
 
@@ -108,6 +111,27 @@ python -m recommender.evaluate --dataset 32m                                  # 
 python -m recommender.evaluate --dataset 32m --upload                         # upload results
 pytest
 ```
+
+## Putting it online
+
+The full database is 1.5 GB, but the live app only needs an 18 MB bundle without the
+individual ratings:
+
+```bash
+python -m recommender.bundle --dataset 32m
+```
+
+Upload `data/app-bundle.zip` somewhere the server can download it, and give the server
+these settings. On Streamlit Community Cloud they go under "Secrets":
+
+```toml
+APP_BUNDLE_URL = "https://..."
+APP_BUNDLE_SHA256 = "..."  # printed by the command above
+FEEDBACK_URL = "https://..."  # optional survey link
+```
+
+The bundle comes from MovieLens, so its license applies to the bundle too. See
+[docs/pilot.md](docs/pilot.md) for the pilot plan.
 
 ## How it works
 
@@ -122,6 +146,7 @@ MovieLens CSVs -> SQLite -> train models -> quiz or upload -> one recommendation
 | `similarity.py` | Trains the item-item model |
 | `als.py` | Trains the ALS model, and scores new users |
 | `recommend.py` | Baseline, scoring, filtering and reasons |
+| `bundle.py` | Packs the files the live app needs, and downloads them |
 | `quiz.py` | Picks questions and runs a session |
 | `letterboxd.py` | Reads exports and matches titles |
 | `evaluate.py` | Tests the models on held-out users |
