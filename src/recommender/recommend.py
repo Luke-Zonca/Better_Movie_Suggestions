@@ -117,6 +117,42 @@ def popular_movies(
     return movies[:limit]
 
 
+@dataclass(frozen=True)
+class Mood:
+    """A group of genres, for people who do not know which genre they want.
+
+    A movie fits if it has any of the `wanted` genres and none of the `unwanted`
+    ones. Without the second rule Pulp Fiction would be "light", as it is tagged
+    Comedy.
+    """
+
+    wanted: frozenset[str]
+    unwanted: frozenset[str]
+
+    def fits(self, genres: Collection[str]) -> bool:
+        return not self.wanted.isdisjoint(genres) and self.unwanted.isdisjoint(genres)
+
+
+MOODS = {
+    "Something light": Mood(
+        frozenset({"Comedy", "Romance", "Animation", "Children", "Musical"}),
+        frozenset({"Crime", "Drama", "Horror", "Mystery", "Thriller", "War"}),
+    ),
+    "Something moving": Mood(
+        frozenset({"Drama"}),
+        frozenset({"Action", "Crime", "Horror", "Mystery", "Sci-Fi", "Thriller"}),
+    ),
+    "Something intense": Mood(
+        frozenset({"Crime", "Horror", "Mystery", "Thriller", "War"}),
+        frozenset({"Comedy", "Children", "Animation", "Musical"}),
+    ),
+    "An adventure": Mood(
+        frozenset({"Adventure", "Fantasy", "Sci-Fi", "Western"}),
+        frozenset({"Horror"}),
+    ),
+}
+
+
 class Answer(IntEnum):
     """What someone thought of a movie. True and False also work, as 1 and 0."""
 
@@ -174,9 +210,24 @@ class Recommender:
         for movie_id, genre in links:
             if movie_id in self._position:
                 self._in_genre[genre][self._position[movie_id]] = True
+        self._add_moods()
+
+    def _add_moods(self) -> None:
+        """Make each mood work anywhere a genre does."""
+        by_movie = {
+            int(movie_id): {genre for genre in self.genres if self._in_genre[genre][i]}
+            for i, movie_id in enumerate(self.model.movie_ids)
+        }
+        for name, mood in MOODS.items():
+            fitting = {id_ for id_, genres in by_movie.items() if mood.fits(genres)}
+            self._in_genre[name] = np.isin(self.model.movie_ids, list(fitting))
+            self._popular[name] = [id_ for id_ in self._popular[None] if id_ in fitting]
 
     def in_genre(self, genre: str | None) -> np.ndarray:
-        """Return True/False for each movie in the model. None means "anything"."""
+        """Return True/False for each movie in the model.
+
+        `genre` can also be one of the MOODS. None means "anything".
+        """
         if genre is None:
             return np.ones(len(self.model.movie_ids), dtype=bool)
         if genre not in self._in_genre:

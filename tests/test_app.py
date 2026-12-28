@@ -43,6 +43,7 @@ def click(app, label):
 
 def test_whole_loop(app):
     click(app, "Find my movie")
+    click(app, "Surprise me")
     for _ in range(3):
         click(app, "👍 Liked it")
     first = app.title[0].value
@@ -83,3 +84,23 @@ def test_missing_model_is_explained(monkeypatch):
     st.cache_resource.clear()
     app = AppTest.from_file(APP).run()
     assert "README" in app.error[0].value
+
+
+def test_switching_mood_keeps_the_answers(app, engine):
+    click(app, "Find my movie")
+    click(app, "Something light")
+    for _ in range(3):
+        click(app, "👍 Liked it")
+    click(app, "Try a different mood")
+    assert "Something light" not in [button.label for button in app.button]
+
+    click(app, "Surprise me")
+    assert len(app.session_state.session.profile) == 3
+    assert app.session_state.session.genre is None
+    assert app.session_state.stage == "pick"  # straight to a new movie, no new quiz
+
+
+def test_picking_a_genre_skips_the_mood_question(app):
+    app.selectbox[0].select("Romance").run()
+    click(app, "Find my movie")
+    assert app.session_state.stage == "quiz"

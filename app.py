@@ -14,9 +14,10 @@ from recommender.bundle import fetch_if_configured
 from recommender.datasets import best_available
 from recommender.letterboxd import ExportError, TasteProfile, build_profile, read_export
 from recommender.quiz import ANSWERS_NEEDED, Engine, QuizSession, load_engine
-from recommender.recommend import Answer
+from recommender.recommend import MOODS, Answer
 
-ANYTHING = "Anything"
+NOT_SURE = "Not sure, help me choose"
+SURPRISE = "Surprise me"
 MAX_UNMATCHED_SHOWN = 50
 TITLE_HEIGHT = 125  # pixels
 
@@ -35,11 +36,31 @@ def get_engine() -> Engine | None:
 #   session   the QuizSession, once the user has picked a genre
 #   question  the movie being asked about, or None when the quiz is over
 #   pick      the current Recommendation, or None
-#   stage     "quiz", "pick", "rate", "enjoy" or "empty"
+#   mood      the MOODS name they chose, SURPRISE, or None if they picked a genre
+#   taste     their Letterboxd profile, or None
+#   stage     "mood", "quiz", "pick", "rate", "enjoy" or "empty"
 
 
 def begin(engine: Engine, genre: str | None, taste: TasteProfile | None) -> None:
-    st.session_state.session = engine.start(genre, taste)
+    """Start the quiz, or ask for a mood first if they did not pick a genre."""
+    st.session_state.mood = None
+    st.session_state.taste = taste
+    if genre is None:
+        st.session_state.session = None
+        st.session_state.stage = "mood"
+    else:
+        st.session_state.session = engine.start(genre, taste)
+        advance_quiz()
+
+
+def choose_mood(engine: Engine, mood: str) -> None:
+    """Start with a mood, or switch to it while keeping the answers so far."""
+    genre = None if mood == SURPRISE else mood
+    st.session_state.mood = mood
+    if st.session_state.session is None:
+        st.session_state.session = engine.start(genre, st.session_state.taste)
+    else:
+        st.session_state.session.genre = genre
     advance_quiz()
 
 
@@ -72,7 +93,7 @@ def go_to(stage: str) -> None:
 
 
 def start_over() -> None:
-    for key in ("session", "question", "pick", "stage"):
+    for key in ("session", "question", "pick", "mood", "taste", "stage"):
         st.session_state.pop(key, None)
 
 
@@ -108,7 +129,7 @@ def show_welcome(engine: Engine) -> None:
         f"Rate {ANSWERS_NEEDED} movies you have seen and get one recommendation, based on "
         "what people with similar taste also liked."
     )
-    genre = st.selectbox("What are you in the mood for?", [ANYTHING, *engine.recommender.genres])
+    genre = st.selectbox("Which genre?", [NOT_SURE, *engine.recommender.genres])
     with st.expander("Have a Letterboxd account? Skip the questions"):
         upload = st.file_uploader(
             "Upload your export (Letterboxd: Settings, Data, Export your data)", type="zip"
@@ -120,8 +141,15 @@ def show_welcome(engine: Engine) -> None:
         type="primary",
         width="stretch",
         on_click=begin,
-        args=(engine, None if genre == ANYTHING else genre, taste),
+        args=(engine, None if genre == NOT_SURE else genre, taste),
     )
+
+
+def show_mood(engine: Engine) -> None:
+    st.header("What sounds good tonight?", anchor=False)
+    for mood in [*MOODS, SURPRISE]:
+        if mood != st.session_state.mood:  # when switching, leave out the current one
+            st.button(mood, width="stretch", on_click=choose_mood, args=(engine, mood))
 
 
 def show_answer_buttons(on_click: Callable[[Answer], None]) -> None:
@@ -152,7 +180,8 @@ def show_quiz(engine: Engine) -> None:
 def show_movie(engine: Engine) -> None:
     pick = st.session_state.pick
     with st.container(border=True):
-        st.caption("Tonight, watch")
+        mood = st.session_state.mood
+        st.caption(f"{mood} for tonight" if mood in MOODS else "Tonight, watch")
         st.title(title_of(engine, pick.movie_id), anchor=False)
         if pick.because_of:
             reasons = " and ".join(f"**{title_of(engine, id_)}**" for id_ in pick.because_of)
@@ -172,6 +201,8 @@ def show_pick(engine: Engine) -> None:
         "No, I'll watch it", type="primary", width="stretch", on_click=go_to, args=("enjoy",)
     )
     seen.button("Yes, I've seen it", width="stretch", on_click=go_to, args=("rate",))
+    if st.session_state.mood:
+        st.button("Try a different mood", type="tertiary", on_click=go_to, args=("mood",))
 
 
 def show_rate(engine: Engine) -> None:
@@ -191,11 +222,12 @@ def show_enjoy(engine: Engine) -> None:
 
 def show_empty(engine: Engine) -> None:
     st.header("No more suggestions", anchor=False)
-    st.write("That is every movie we can suggest in this genre. Try another one.")
+    st.write("That is every movie we can suggest here. Try something else.")
     st.button("Start over", on_click=start_over)
 
 
 STAGES = {
+    "mood": show_mood,
     "quiz": show_quiz,
     "pick": show_pick,
     "rate": show_rate,

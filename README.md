@@ -10,7 +10,7 @@ this one.
 |---|---|
 | ![A quiz question](docs/screenshots/2-quiz.jpg) | ![A recommendation](docs/screenshots/3-pick.jpg) |
 
-- Pick a genre, or anything.
+- Pick a genre, or say what mood you are in if you are not sure.
 - Already seen the recommendation? Say whether you liked it, and the next one improves.
 - On Letterboxd? Upload your export and skip the questions. It is never saved.
 
@@ -169,6 +169,11 @@ no retraining. The score splits exactly into a part per liked movie, which gives
 **"It was OK"** counts as a quarter of a like. On 2,000 validation users this did better
 than ignoring those answers or counting them in full. The results above were measured
 with only "liked" and "didn't like".
+
+**Moods.** People who are not sure of a genre are asked what sounds good tonight. Each
+mood is a group of genres, and limits the quiz and the pick just as a genre does. Two
+other ideas were tested and dropped, because neither improved results: asking about
+movies from more varied genres, and leaning towards the genres of liked movies.
 
 **Quiz questions** are movies many people have rated and disagree about, skipping any
 too similar to one already asked.

@@ -27,6 +27,6 @@
 - [ ] **11. "I don't want to watch that."** Let people turn down a pick they have not seen
       and get another one. This is not the same as disliking it, so decide how much it
       should count, if at all. Remembering it between visits needs 3.
-- [ ] **12. Work out what they are in the mood for.** People choose "Anything" because
-      they are not sure what they want. Use the quiz questions to find the genre they
-      are actually looking for, and lean the pick towards it.
+- [x] **12. Work out what they are in the mood for.** People who are not sure of a genre
+      now pick a mood, and can switch it later. Mood groups are our own judgment, so
+      check them in the pilot.
