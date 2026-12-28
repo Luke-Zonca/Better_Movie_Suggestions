@@ -4,10 +4,12 @@ Usage:
     streamlit run app.py
 """
 
+import os
 import re
 
 import streamlit as st
 
+from recommender.bundle import fetch_if_configured
 from recommender.datasets import best_available
 from recommender.letterboxd import ExportError, TasteProfile, build_profile, read_export
 from recommender.quiz import ANSWERS_NEEDED, Engine, QuizSession, load_engine
@@ -21,6 +23,8 @@ TITLE_HEIGHT = 125  # pixels
 def get_engine() -> Engine | None:
     """Load the models once and share them between all visitors."""
     dataset = best_available()
+    if dataset is None and fetch_if_configured():
+        dataset = best_available()
     return load_engine(dataset) if dataset else None
 
 
@@ -171,6 +175,9 @@ def show_rate(engine: Engine) -> None:
 def show_enjoy(engine: Engine) -> None:
     show_movie(engine)
     st.success("Enjoy the movie!")
+    survey = os.environ.get("FEEDBACK_URL")  # set only while a pilot is running
+    if survey:
+        st.link_button("Tell us what you think (1 minute)", survey, type="primary")
     st.button("Start over", on_click=start_over)
 
 
