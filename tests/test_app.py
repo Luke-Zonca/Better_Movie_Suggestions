@@ -10,6 +10,8 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from recommender import datasets, quiz
+from recommender.credits import Credits
+from recommender.details import Details, DetailsFinder, Service
 from recommender.memory import Memory
 from recommender.quiz import load_engine
 from recommender.recommend import Answer
@@ -32,7 +34,8 @@ def engine(taste_db, recommender, tmp_path):
 
 @pytest.fixture
 def app(engine, monkeypatch):
-    monkeypatch.delenv("FEEDBACK_DATABASE", raising=False)
+    for setting in ("APP_DATABASE", "FEEDBACK_DATABASE", "STREAMING_API_KEY"):
+        monkeypatch.delenv(setting, raising=False)
     monkeypatch.setattr(datasets, "best_available", lambda: datasets.SMALL)
     monkeypatch.setattr(quiz, "load_engine", lambda dataset: engine)
     st.cache_resource.clear()
@@ -51,11 +54,11 @@ def test_whole_loop(app):
     click(app, "Surprise me")
     for _ in range(3):
         click(app, "👍 Liked it")
-    first = app.title[0].value
+    first = app.header[0].value
 
     click(app, "Yes, I've seen it")
     click(app, "It was OK")
-    assert app.title[0].value != first
+    assert app.header[0].value != first
 
     click(app, "No, I'll watch it")
     assert app.success[0].value == "Enjoy the movie!"
@@ -84,7 +87,7 @@ def test_titles_are_not_read_as_formatting(app):
     click(app, "Find my movie")
     shown = []
     while any(button.label == "Haven't seen it" for button in app.button):
-        shown.append(app.header[0].value)
+        shown.append(app.subheader[0].value)
         click(app, "Haven't seen it")
     assert r"M\*A\*S\*H (1970)" in shown
 
@@ -126,14 +129,14 @@ def reach_a_pick(app):
 def test_back_returns_to_the_movie_and_changes_the_answer(app):
     click(app, "Find my movie")
     click(app, "Surprise me")
-    first = app.header[0].value
+    first = app.subheader[0].value
     click(app, "Didn't like it")
-    second = app.header[0].value
+    second = app.subheader[0].value
     click(app, "← Back")
-    assert app.header[0].value == first
+    assert app.subheader[0].value == first
 
     click(app, "👍 Liked it")
-    assert app.header[0].value == second  # the same movie, not a new one
+    assert app.subheader[0].value == second  # the same movie, not a new one
     assert list(app.session_state.session.profile.values()) == [Answer.LIKED]
 
 
@@ -148,9 +151,9 @@ def test_back_all_the_way_to_the_start(app):
 
 def test_turning_down_a_pick_leaves_taste_alone(app):
     reach_a_pick(app)
-    first, profile = app.title[0].value, dict(app.session_state.session.profile)
+    first, profile = app.header[0].value, dict(app.session_state.session.profile)
     click(app, "I don't want to")
-    assert app.title[0].value != first
+    assert app.header[0].value != first
     assert app.session_state.session.profile == profile
 
 
@@ -162,7 +165,7 @@ def test_nothing_is_remembered_unless_asked(app):
 
 def test_remembering_and_following_up(app):
     reach_a_pick(app)
-    pick = app.title[0].value
+    pick = app.header[0].value
     click(app, "No, I'll watch it")
     app.toggle[0].set_value(True).run()
     assert len(app.session_state.memory.answers) == 4  # three ratings and the pick
@@ -173,7 +176,7 @@ def test_remembering_and_following_up(app):
     assert app.session_state.memory.pending is None
     click(app, "Find my movie")
     click(app, "Surprise me")
-    assert app.title[0].value != pick  # straight to a pick, with no questions
+    assert app.header[0].value != pick  # straight to a pick, with no questions
     assert len(app.session_state.session.profile) == 4
 
 
@@ -224,3 +227,94 @@ def test_failing_questionnaire_does_not_break_the_app(app, monkeypatch):
     app.radio[0].set_value("Yes")
     click(app, "Send")
     assert "could not be sent" in app.warning[0].value
+
+
+def accept_a_pick(app):
+    reach_a_pick(app)
+    click(app, "No, I'll watch it")
+
+
+def switch(app, label, on):
+    (toggle,) = [toggle for toggle in app.toggle if label in toggle.label]
+    toggle.set_value(on).run()
+    assert not app.exception
+
+
+def links(app):
+    return {link.proto.label: link.proto.url for link in app.get("link_button")}
+
+
+def shared_ratings(path):
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT contributor, answer FROM shared_ratings").fetchall()
+
+
+def test_sharing_is_optional_and_can_be_undone(app, monkeypatch, tmp_path):
+    path = tmp_path / "app.db"
+    monkeypatch.setenv("APP_DATABASE", str(path))
+    accept_a_pick(app)
+    assert not path.exists()
+
+    switch(app, "Share my ratings", True)
+    rows = shared_ratings(path)
+    assert [answer for _, answer in rows] == ["liked"] * 3  # not the unseen pick
+    switch(app, "Share my ratings", False)
+    assert shared_ratings(path) == []
+    assert app.session_state.contributor is None
+
+
+def test_failing_to_stop_sharing_is_not_hidden(app, monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_DATABASE", str(tmp_path / "app.db"))
+    accept_a_pick(app)
+    switch(app, "Share my ratings", True)
+    monkeypatch.setenv("APP_DATABASE", "/no/such/folder/app.db")
+    switch(app, "Share my ratings", False)
+    assert "did not work" in app.warning[0].value
+    assert app.session_state.contributor
+    assert [toggle.value for toggle in app.toggle if "Share" in toggle.label] == [True]
+
+
+def test_forget_me_deletes_shared_ratings(app, monkeypatch, tmp_path):
+    path = tmp_path / "app.db"
+    monkeypatch.setenv("APP_DATABASE", str(path))
+    accept_a_pick(app)
+    switch(app, "Remember", True)
+    switch(app, "Share my ratings", True)
+    code = app.session_state.contributor
+    assert app.session_state.memory.contributor == code
+    click(app, "Start over")
+    click(app, "Forget me")
+    assert shared_ratings(path) == []
+    assert app.session_state.memory is None
+
+
+def test_credits_and_fallback_links_need_no_key(app, engine):
+    engine.credits.update({id_: Credits("A *Star*", "Bo Li, Cy Do") for id_ in engine.titles})
+    reach_a_pick(app)
+    captions = [caption.value for caption in app.caption]
+    assert "With Bo Li, Cy Do" in captions
+    assert r"Directed by A \*Star\*" in captions
+    assert links(app)["Where to watch"].startswith("https://www.justwatch.com/us/search?q=")
+
+
+def test_poster_plot_and_services_are_shown(app, monkeypatch):
+    monkeypatch.setenv("STREAMING_API_KEY", "test")
+    details = Details(
+        "2026-01-01",
+        poster="https://example.com/poster.jpg",
+        plot="A *robot* learns to love.",
+        included=(Service("Netflix", "https://example.com/netflix"),),
+        paid=(Service("Apple TV", "https://example.com/apple"),),
+    )
+    monkeypatch.setattr(DetailsFinder, "find", lambda self, imdb_id, streaming=False: details)
+    st.cache_resource.clear()
+    app.run()
+    reach_a_pick(app)
+    shown = []
+    monkeypatch.setattr(st, "image", lambda url, **options: shown.append(url))
+    app.run()
+    assert shown == ["https://example.com/poster.jpg"]
+    assert r"A \*robot\* learns to love." in [text.value for text in app.markdown]
+    assert links(app)["Netflix"] == "https://example.com/netflix"
+    assert "Apple TV" not in links(app)  # no need to pay when it is included somewhere
+    assert "Movie of the Night" in app.caption[-1].value

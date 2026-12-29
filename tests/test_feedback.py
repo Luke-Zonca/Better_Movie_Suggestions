@@ -1,7 +1,8 @@
 import sqlite3
 from contextlib import closing
 
-from recommender.feedback import MAX_ANSWER_LENGTH, is_configured, save_feedback
+from recommender.database import is_configured
+from recommender.feedback import MAX_ANSWER_LENGTH, save_feedback
 
 
 def test_saves_only_given_answers(monkeypatch, tmp_path):

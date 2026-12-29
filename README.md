@@ -16,33 +16,39 @@ this one.
 - Changed your mind? Go back a step, or turn a pick down and get another.
 - Knows movie series: no jumping ahead, and no sequels to one you disliked.
 - Can remember your ratings for next time, in your own browser, if you ask it to.
+- Shows the poster, who is in it, and where to stream it (needs a free API key).
 
 ## Results
 
 Tested on 2,000 people the models had never seen. Each one gives 3 answers, and we
 check whether other movies they liked get recommended.
 
-| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
-|---|---|---|---|---|
-| Popularity baseline | 0.397 | 0.778 | 0.304 | 0.1% |
-| Item-item | 0.492 | 0.841 | 0.373 | 8.4% |
-| **ALS (used in the app)** | **0.501** | **0.865** | **0.388** | 5.6% |
+| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage | Same first pick |
+|---|---|---|---|---|---|
+| Popularity baseline | 0.395 | 0.794 | 0.309 | 0.1% | 94.7% |
+| Item-item | **0.487** | 0.849 | 0.374 | 8.0% | 16.2% |
+| **ALS (used in the app)** | 0.484 | **0.854** | **0.375** | 7.6% | **13.5%** |
 
 With a random half of their ratings revealed instead, like a Letterboxd upload:
 
-| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |
-|---|---|---|---|---|
-| Popularity baseline | 0.293 | 0.722 | 0.234 | 0.2% |
-| Item-item | 0.519 | 0.860 | 0.376 | 8.7% |
-| **ALS (used in the app)** | **0.557** | **0.893** | **0.444** | 7.7% |
+| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage | Same first pick |
+|---|---|---|---|---|---|
+| Popularity baseline | 0.293 | 0.722 | 0.234 | 0.2% | 74.3% |
+| Item-item | 0.519 | 0.860 | 0.376 | 6.6% | 12.2% |
+| **ALS (used in the app)** | **0.541** | **0.888** | **0.435** | 6.9% | **6.8%** |
 
 **Hit@1** is how often the top pick is a movie that person liked. **Hit@10** is how
 often at least one of the top 10 is. **NDCG@10** also rewards ranking those movies
-higher. **Coverage** is the share of movies that ever get recommended. The two tables
-leave different movies to find, so do not compare one with the other.
+higher. **Coverage** is the share of movies that ever get recommended. **Same first
+pick** is how often the most common first pick comes up, so lower means more variety.
+The two tables leave different movies to find, so do not compare one with the other.
 
-Every gain over the baseline is larger than its 95% margin of error. ALS also beats
-item-item on every metric except Hit@1 after the quiz, where they tie (+0.009 ± 0.012).
+Every gain over the baseline is larger than its 95% margin of error. After the quiz, ALS
+and item-item tie on accuracy. After an upload, ALS wins on all three measures.
+
+ALS would score a little higher after the quiz without the variety settings described
+below (Hit@1 0.501, Hit@10 0.865), but then 25.4% of people get the same first pick
+instead of 13.5%. The first testers complained about exactly that.
 
 ![Hit@10 against the number of quiz answers](docs/hit_rate_by_answers.png)
 
@@ -55,7 +61,7 @@ accuracy and effort.
   these tests understate every model, and they favor well-known movies.
 - Simulated users only get asked about movies they have rated. Real users will answer
   "haven't seen it" more often.
-- This is a test on past ratings. No real users have tried the app yet.
+- This is a test on past ratings, not on real users of the app.
 - Recommendations lean towards famous movies and sequels to ones you liked.
 - The ratings end in October 2023. The only newer movies it can suggest are about 50
   sequels to movies you liked, and these tests cannot measure those.
@@ -97,7 +103,8 @@ Then build the database, train both models and start the app. This takes a few m
 python -m recommender.load_data --dataset 32m
 python -m recommender.similarity --dataset 32m
 python -m recommender.als --dataset 32m
-python -m recommender.series --dataset 32m  # needs the internet
+python -m recommender.series --dataset 32m   # needs the internet
+python -m recommender.credits --dataset 32m  # needs the internet, and can take an hour
 streamlit run app.py --server.address localhost
 ```
 
@@ -119,7 +126,7 @@ pytest
 
 ## Putting it online
 
-The full database is 1.5 GB, but the live app only needs an 18 MB bundle without the
+The full database is 1.5 GB, but the live app only needs a 23 MB bundle without the
 individual ratings:
 
 ```bash
@@ -132,9 +139,18 @@ these settings. On Streamlit Community Cloud they go under "Secrets":
 ```toml
 APP_BUNDLE_URL = "https://..."
 APP_BUNDLE_SHA256 = "..."  # printed by the command above
-FEEDBACK_DATABASE = "postgresql://..."  # optional, turns on the questionnaire
+APP_DATABASE = "postgresql://..."  # optional, for the questionnaire and shared ratings
+STREAMING_API_KEY = "..."  # optional, turns on posters, plots and streaming services
+STREAMING_COUNTRY = "us"  # optional, two letters
 FEEDBACK_URL = "https://..."  # optional, a link to a survey elsewhere
 ```
+
+`FEEDBACK_DATABASE`, the older name for `APP_DATABASE`, still works.
+
+The streaming key is free from
+[Movie of the Night](https://developers.movieofthenight.com/), for 1,000 lookups a month.
+Each lookup is saved in the database, so a movie is not looked up twice in a week. When
+the lookups run out, the app shows links to search JustWatch and YouTube instead.
 
 When a new bundle is ready, change both bundle settings and reboot the app.
 
@@ -158,7 +174,11 @@ MovieLens CSVs -> SQLite -> train models -> quiz or upload -> one recommendation
 | `quiz.py` | Picks questions and runs a session |
 | `series.py` | Finds out which movies form a series, and what comes next |
 | `memory.py` | What a returning visitor's browser keeps |
+| `database.py` | Connects to the online database, or a local file |
 | `feedback.py` | Saves questionnaire answers |
+| `sharing.py` | Saves and deletes the ratings people choose to share |
+| `credits.py` | Finds out who directed each movie and who is in it |
+| `details.py` | Looks up posters, plots and streaming services |
 | `letterboxd.py` | Reads exports and matches titles |
 | `evaluate.py` | Tests the models on held-out users |
 | `app.py` | The web interface, with no logic of its own |
@@ -176,6 +196,13 @@ to the ones you did not. Subtracting dislikes in full made results worse.
 A new user's own 32 numbers are solved from their answers in about a millisecond, with
 no retraining. The score splits exactly into a part per liked movie, which gives the
 "because you liked X" reason.
+
+**Variety.** The first testers got very similar picks. Three changes fixed most of that,
+chosen on 2,000 validation users: a person's answers pull 8 times harder than an answer
+does in training, famous movies get less credit, and the quiz picks from 10 good
+questions at a time instead of 5. The most common first pick dropped from 21% of people
+to 11%, while the picks people had seen were liked just as often (73%). The first two
+fade out as someone rates more movies, because long profiles already get varied picks.
 
 **"It was OK"** counts as a quarter of a like. On 2,000 validation users this did better
 than ignoring those answers or counting them in full. The results above were measured
@@ -198,8 +225,16 @@ Two pushier versions made picks worse and were dropped: always moving to the nex
 it, and says so. Five is a judgment, not a tested number.
 
 **Remembering people** needs no account. If they ask for it, their ratings are kept in
-their own browser and nowhere else. So it works on one device only, and Safari may erase
+their own browser. So it works on one device only, and Safari may erase
 it after a week without a visit. Uploaded Letterboxd files are never included.
+
+**Sharing ratings** is a separate choice, off unless someone switches it on. Their ratings
+are then saved under a random code, for training future models, and switching it off
+deletes them. Nothing is trained on them yet.
+
+**Posters, plots and streaming services** come from the Streaming Availability API. Its
+terms allow this use but not training a model on the data, so it is only ever shown. The
+studios own the posters. Directors and actors come from Wikidata.
 
 **Quiz questions** are movies many people have rated and disagree about, skipping any
 too similar to one already asked.

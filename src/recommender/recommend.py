@@ -38,6 +38,16 @@ CONNECTION_BONUS = 0.25
 MAX_CONNECTIONS = 3
 # How much more a rating counts when it is in the genre the user picked.
 GENRE_WEIGHT = 2.0
+# ALS gave a fifth of all people the same first pick, so two things make picks more
+# personal: answers pull this much harder than in training (where alpha is 5), and a
+# movie's score is divided by its number of ratings to the power of FAME_PENALTY.
+# Together they halved that share on 2,000 validation users, and people liked the picks
+# they had seen just as often.
+STRONG_PULL = 40.0
+FAME_PENALTY = 0.3
+# Long profiles already give varied picks, and the same settings made those worse. So
+# both effects fade once someone has given more answers than this.
+FULL_EFFECT_ANSWERS = 5
 # With fewer personalised candidates than this, use the baseline instead.
 MIN_CANDIDATES = 5
 
@@ -328,11 +338,16 @@ class AlsRecommender(Recommender):
         if not np.array_equal(als.movie_ids, model.movie_ids):
             raise ValueError("the two models were trained on different movies")
         self.als = als
+        counts = dict(conn.execute("SELECT movie_id, num_ratings FROM movie_stats"))
+        self._num_ratings = np.array([counts[int(id_)] for id_ in als.movie_ids], dtype=float)
 
     def _score(
         self, liked: list[int], ok: list[int], disliked: list[int], genre: str | None
     ) -> tuple[np.ndarray, np.ndarray]:
-        parts = self.als.contributions(liked, disliked, ok, OK_WEIGHT)
+        effect = min(1, FULL_EFFECT_ANSWERS / len([*liked, *ok, *disliked]))
+        alpha = self.als.alpha + (STRONG_PULL - self.als.alpha) * effect
+        parts = self.als.contributions(liked, disliked, ok, OK_WEIGHT, alpha)
+        parts = parts / self._num_ratings ** (FAME_PENALTY * effect)
         return parts.sum(axis=0), parts[: len(liked)]
 
 

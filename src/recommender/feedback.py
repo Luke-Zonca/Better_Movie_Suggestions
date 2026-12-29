@@ -1,18 +1,11 @@
-"""Save questionnaire answers, without anything that says who gave them.
+"""Save questionnaire answers, without anything that says who gave them."""
 
-FEEDBACK_DATABASE says where: a postgresql:// address on the live site, or the path of
-a SQLite file on your own computer. Without it the app shows no questionnaire, because
-the free hosting wipes its disk and the answers would be lost.
-"""
-
-import os
-import sqlite3
 import uuid
 from collections.abc import Mapping
-from contextlib import closing
 from datetime import UTC, datetime
 
-DATABASE_SETTING = "FEEDBACK_DATABASE"
+from recommender.database import connect
+
 MAX_ANSWER_LENGTH = 500
 
 # One row per answer, so questions can change without changing the table.
@@ -28,10 +21,6 @@ CREATE TABLE IF NOT EXISTS feedback (
 """
 
 
-def is_configured() -> bool:
-    return bool(os.environ.get(DATABASE_SETTING))
-
-
 def save_feedback(movie_id: int, answers: Mapping[str, object]) -> None:
     """Store the answers that were given, skipping blank ones."""
     response_id = uuid.uuid4().hex
@@ -41,20 +30,7 @@ def save_feedback(movie_id: int, answers: Mapping[str, object]) -> None:
         for question, answer in answers.items()
         if answer is not None and str(answer).strip()
     ]
-    if not rows:
-        return
-    address = os.environ[DATABASE_SETTING]
-    if address.startswith(("postgresql://", "postgres://")):
-        import psycopg  # only the live site needs it
-
-        # Hosted databases share connections, which prepared statements do not survive.
-        connection = psycopg.connect(address, connect_timeout=10, prepare_threshold=None)
-        mark = "%s"
-    else:
-        connection, mark = sqlite3.connect(address), "?"
-    marks = ", ".join([mark] * len(rows[0]))
-    with closing(connection) as conn:
-        cursor = conn.cursor()
-        cursor.execute(SCHEMA)
-        cursor.executemany(f"INSERT INTO feedback VALUES ({marks})", rows)
-        conn.commit()
+    if rows:
+        with connect() as db:
+            db.run(SCHEMA)
+            db.run_many("INSERT INTO feedback VALUES (?, ?, ?, ?, ?)", rows)

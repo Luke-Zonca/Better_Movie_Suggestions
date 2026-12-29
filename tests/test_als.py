@@ -81,3 +81,16 @@ def test_ok_is_never_given_as_a_reason(taste_db, als, kind):
     picks = recommender.recommend({1: Answer.LIKED, 2: Answer.OK}, limit=5)
     assert picks and all(pick.because_of in [(1,), ()] for pick in picks)
     assert 2 not in {pick.movie_id for pick in picks}
+
+
+def test_famous_movies_get_less_credit_after_a_short_quiz_only(als_recommender):
+    famous, others = als_recommender.positions([5]), als_recommender.positions([6, 7])
+    before, _ = als_recommender._score([0, 1], [], [], None)
+    long_before, _ = als_recommender._score([0] * 500, [], [], None)
+    als_recommender._num_ratings[famous] *= 1000
+    after, _ = als_recommender._score([0, 1], [], [], None)
+    long_after, _ = als_recommender._score([0] * 500, [], [], None)
+
+    assert after[famous] < before[famous] / 2
+    np.testing.assert_allclose(after[others], before[others])
+    np.testing.assert_allclose(long_after[famous], long_before[famous], rtol=0.03)

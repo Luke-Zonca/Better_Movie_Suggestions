@@ -30,7 +30,7 @@ the answers, because the free hosting wipes its disk:
 
 1. Create a free database at [neon.com](https://neon.com) and copy its connection string.
 2. In Streamlit, open the app's settings, then "Secrets", and add
-   `FEEDBACK_DATABASE = "postgresql://..."`. Never commit this address: it holds a password.
+   `APP_DATABASE = "postgresql://..."`. Never commit this address: it holds a password.
 
 The table is created by itself. To read the answers, run this in Neon's SQL editor:
 

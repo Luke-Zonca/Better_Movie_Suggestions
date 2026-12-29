@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from recommender.als import AlsModel
+from recommender.credits import Credits, load_credits
 from recommender.datasets import DATASETS, Dataset, add_dataset_argument, require_file
 from recommender.letterboxd import (
     ExportError,
@@ -38,7 +39,7 @@ MAX_QUESTIONS = 10
 # Skip a question this similar to one already asked: its answer is predictable.
 MAX_SIMILARITY = 0.15
 # Pick at random among this many of the best questions, so sessions vary.
-TOP_QUESTIONS = 5
+TOP_QUESTIONS = 10
 # After this many picks from the genre they chose, every other pick is from outside it.
 PICKS_BEFORE_BRANCHING = 5
 
@@ -278,6 +279,7 @@ class Engine:
     titles: dict[int, str]  # "The Matrix (1999)"
     imdb_ids: dict[int, str]
     series: SeriesGuide = field(default_factory=SeriesGuide)
+    credits: dict[int, Credits] = field(default_factory=dict)
 
     def start(
         self,
@@ -308,6 +310,7 @@ def load_engine(dataset: Dataset) -> Engine:
             titles={movie_id: display_title(title, year) for movie_id, title, year, _ in rows},
             imdb_ids={movie_id: imdb_id for movie_id, _, _, imdb_id in rows if imdb_id},
             series=SeriesGuide(conn),
+            credits=load_credits(conn),
         )
 
 

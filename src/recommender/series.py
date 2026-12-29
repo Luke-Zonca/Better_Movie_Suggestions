@@ -16,6 +16,7 @@ import re
 import sqlite3
 import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
@@ -27,7 +28,9 @@ from datetime import date
 from recommender.datasets import DATASETS, add_dataset_argument, require_file
 from recommender.recommend import Answer
 
+USER_AGENT = "movie-series-lookup/0.1"
 WIKIDATA_URL = "https://query.wikidata.org/sparql"
+RETRY_WAITS = (15, 60, 120, None)  # seconds; None means give up
 BATCH_SIZE = 200  # Wikidata stops queries that take over a minute
 
 # Wikidata also groups movies that are not one story, such as everything by a studio.
@@ -77,19 +80,37 @@ class SeriesFilm:
 # --- Reading Wikidata ---
 
 
+def secure_context() -> ssl.SSLContext:
+    """Python from python.org has no certificates of its own on a Mac, so use the system's."""
+    system_certificates = "/etc/ssl/cert.pem"
+    return ssl.create_default_context(
+        cafile=system_certificates if os.path.exists(system_certificates) else None
+    )
+
+
+def download(request: urllib.request.Request) -> str:
+    """Fetch from Wikidata, waiting and trying again when it asks us to slow down."""
+    for wait in RETRY_WAITS:
+        try:
+            with urllib.request.urlopen(
+                request, timeout=90, context=secure_context()
+            ) as response:
+                return response.read().decode()
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 503) or wait is None:
+                raise
+            asked = error.headers.get("Retry-After", "")
+            time.sleep(max(wait, int(asked) if asked.isdigit() else 0))
+    raise AssertionError("unreachable: the last wait is None")
+
+
 def query_wikidata(query: str) -> list[dict[str, str]]:
     request = urllib.request.Request(
         WIKIDATA_URL,
         data=urllib.parse.urlencode({"query": query}).encode(),
-        headers={"Accept": "text/csv", "User-Agent": "movie-series-lookup/0.1"},
+        headers={"Accept": "text/csv", "User-Agent": USER_AGENT},
     )
-    # Python from python.org has no certificates of its own on a Mac.
-    system_certificates = "/etc/ssl/cert.pem"
-    context = ssl.create_default_context(
-        cafile=system_certificates if os.path.exists(system_certificates) else None
-    )
-    with urllib.request.urlopen(request, timeout=90, context=context) as response:
-        return list(csv.DictReader(io.StringIO(response.read().decode())))
+    return list(csv.DictReader(io.StringIO(download(request))))
 
 
 def wikidata_number(url: str) -> int:

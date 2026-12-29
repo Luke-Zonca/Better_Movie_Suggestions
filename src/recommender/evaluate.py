@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -195,6 +196,15 @@ def evaluate(
     return results.groupby("user_id").mean(), recommended
 
 
+def most_common_pick(ranker: Ranker, cases: list[Case], num_answers: int | None) -> float:
+    """Return the share of quizzes that end in the single most common first pick."""
+    picks = Counter(
+        ranker(dict(case.answers[:num_answers]), {id_ for id_, _ in case.answers})[0]
+        for case in cases
+    )
+    return picks.most_common(1)[0][1] / len(cases)
+
+
 def make_baseline(recommender: Recommender, genre: str | None = None) -> Ranker:
     """Rank by popularity, which is what an empty profile gives."""
 
@@ -300,12 +310,13 @@ def main() -> None:
     num_users = len({case.user_id for case in cases})
     revealed = "half of all ratings" if args.upload else f"{ANSWERS_NEEDED} answers"
     print(f"{num_users} test users, {len(cases)} simulations, {revealed} revealed\n")
-    print("| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage |")
-    print("|---|---|---|---|---|")
+    print("| Model | Hit@1 | Hit@10 | NDCG@10 | Coverage | Same first pick |")
+    print("|---|---|---|---|---|---|")
     for name, (per_user, recommended) in results.items():
         averages = " | ".join(f"{per_user[metric].mean():.3f}" for metric in METRICS)
         coverage = len(recommended) / recommender.in_genre(args.genre).sum()
-        print(f"| {name} | {averages} | {coverage:.1%} |")
+        same = most_common_pick(rankers[name], cases, num_answers)
+        print(f"| {name} | {averages} | {coverage:.1%} | {same:.1%} |")
 
     for better, worse in [("Item-item", "Popularity baseline"), ("ALS", "Item-item")]:
         print(f"\n{better} minus {worse} (95% confidence):")

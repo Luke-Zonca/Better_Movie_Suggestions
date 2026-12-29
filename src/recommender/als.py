@@ -47,6 +47,7 @@ class AlsModel:
         disliked: list[int],
         ok: Sequence[int] = (),
         ok_weight: float = 0.0,
+        alpha: float | None = None,
     ) -> np.ndarray:
         """Score every movie for a new user, split by which movie it came from.
 
@@ -56,11 +57,14 @@ class AlsModel:
         and pull is 1 for a like and `ok_weight` for an OK. Because b is a sum over
         movies, so are the scores. That gives the "because you liked X" reason. The
         rows are the liked movies in order, then the OK ones.
+
+        A higher `alpha` than in training lets this person's answers pull harder.
         """
+        alpha = self.alpha if alpha is None else alpha
         rated = self.factors[[*liked, *ok, *disliked]]
         pull = np.array([1.0] * len(liked) + [ok_weight] * len(ok))
-        a = self._gram + (self.alpha - 1) * rated.T @ rated
-        users = np.linalg.solve(a, self.alpha * pull * self.factors[[*liked, *ok]].T)
+        a = self._gram + (alpha - 1) * rated.T @ rated
+        users = np.linalg.solve(a, alpha * pull * self.factors[[*liked, *ok]].T)
         return users.T @ self.factors.T
 
     def save(self, path: Path) -> None:
