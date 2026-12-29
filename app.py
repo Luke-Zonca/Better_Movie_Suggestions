@@ -25,8 +25,9 @@ def drop_old_code() -> None:
     new code with the old code still in memory. This has to run before the imports.
     """
     version = max(path.stat().st_mtime for path in SOURCE.glob("*.py"))
+    # Streamlit may have dropped the package itself already, but not every part of it.
     loaded = sys.modules.get("recommender")
-    if loaded and getattr(loaded, "loaded_version", None) != version:
+    if getattr(loaded, "loaded_version", None) != version:
         for name in [name for name in sys.modules if name.split(".")[0] == "recommender"]:
             del sys.modules[name]
         st.cache_resource.clear()  # it holds objects made by the old code

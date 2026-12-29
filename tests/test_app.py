@@ -327,11 +327,15 @@ def test_poster_plot_and_services_are_shown(app, monkeypatch):
     assert "Movie of the Night" in app.caption[-1].value
 
 
-def test_new_files_replace_old_code_in_memory():
+@pytest.mark.parametrize("package_dropped", [False, True])
+def test_new_files_replace_old_code_in_memory(package_dropped):
     """The live site once broke because it mixed new files with old code in memory."""
-    script = """
+    script = f"""
+import sys
 import recommender.series
 del recommender.series.secure_context  # as if this older version were still loaded
+if {package_dropped}:
+    del sys.modules["recommender"]
 from streamlit.testing.v1 import AppTest
 app = AppTest.from_file("app.py", default_timeout=60).run()
 assert not app.exception, app.exception[0].message
