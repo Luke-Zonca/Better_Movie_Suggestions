@@ -4,13 +4,36 @@ Usage:
     streamlit run app.py
 """
 
+import importlib
 import logging
 import os
 import re
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from urllib.parse import quote_plus
 
 import streamlit as st
+
+SOURCE = Path(__file__).parent / "src" / "recommender"
+
+
+def drop_old_code() -> None:
+    """Load our modules again if their files changed.
+
+    The live site gets new files without restarting Python, which would otherwise mix
+    new code with the old code still in memory. This has to run before the imports.
+    """
+    version = max(path.stat().st_mtime for path in SOURCE.glob("*.py"))
+    loaded = sys.modules.get("recommender")
+    if loaded and getattr(loaded, "loaded_version", None) != version:
+        for name in [name for name in sys.modules if name.split(".")[0] == "recommender"]:
+            del sys.modules[name]
+        st.cache_resource.clear()  # it holds objects made by the old code
+    importlib.import_module("recommender").loaded_version = version
+
+
+drop_old_code()
 
 from recommender import database, feedback, sharing
 from recommender.bundle import fetch_if_configured

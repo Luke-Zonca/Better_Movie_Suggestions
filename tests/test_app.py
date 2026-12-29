@@ -2,6 +2,8 @@
 
 import dataclasses
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -9,6 +11,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
+import recommender
 from recommender import datasets, quiz
 from recommender.credits import Credits
 from recommender.details import Details, DetailsFinder, Service
@@ -17,6 +20,10 @@ from recommender.quiz import load_engine
 from recommender.recommend import Answer
 
 APP = str(Path(__file__).parent.parent / "app.py")
+
+# Tell the app its code is current, or it would load it again without our test data.
+SOURCE = Path(recommender.__file__).parent
+recommender.loaded_version = max(path.stat().st_mtime for path in SOURCE.glob("*.py"))
 
 
 @pytest.fixture
@@ -318,3 +325,19 @@ def test_poster_plot_and_services_are_shown(app, monkeypatch):
     assert links(app)["Netflix"] == "https://example.com/netflix"
     assert "Apple TV" not in links(app)  # no need to pay when it is included somewhere
     assert "Movie of the Night" in app.caption[-1].value
+
+
+def test_new_files_replace_old_code_in_memory():
+    """The live site once broke because it mixed new files with old code in memory."""
+    script = """
+import recommender.series
+del recommender.series.secure_context  # as if this older version were still loaded
+from streamlit.testing.v1 import AppTest
+app = AppTest.from_file("app.py", default_timeout=60).run()
+assert not app.exception, app.exception[0].message
+"""
+    root = Path(__file__).parent.parent
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=root, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
